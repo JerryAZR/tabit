@@ -18,6 +18,7 @@ import { PROTOCOL_VERSION } from "./protocol.ts";
 import { AltRoot } from "./root.ts";
 import { log } from "./log.ts";
 import { hostPlatform, platformPackageName } from "./platform-package.ts";
+import { startUpdateCheck } from "./update-check.ts";
 
 /**
  * Backend resolution — the zero-tuning ladder: `--mock[=scenario]`
@@ -208,6 +209,9 @@ async function main(): Promise<void> {
 	mode.onQuit = () => backend.shutdown();
 
 	root.tui.start();
+
+	const interactiveMode = mode;
+	void startUpdateCheck(pkg.version, text => interactiveMode.notice("update.available", text));
 }
 
 if (import.meta.main) {

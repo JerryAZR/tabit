@@ -354,7 +354,14 @@ describe("InteractiveMode", () => {
 		assert.deepStrictEqual(view.pending.map(p => p.id), ["q1", "q2"]);
 		feed({ type: "user_message", entry_id: "q1", text: "steer one" });
 		assert.deepStrictEqual(view.pending.map(p => p.id), ["q2"]);
+		feed({ type: "message_queued", id: "q3", text: "arrived after the weak batch" });
 		feed({ type: "messages_discarded", messages: [{ id: "q2", text: "steer two" }] });
+		assert.deepStrictEqual(
+			view.pending.map(p => p.id),
+			["q3"],
+			"a discard removes only its ids, not later pending messages",
+		);
+		feed({ type: "messages_discarded", messages: [{ id: "q3", text: "arrived after the weak batch" }] });
 		assert.deepStrictEqual(view.pending, []);
 		assert.strictEqual(view.notes.at(-1)?.kind, "warn");
 	});
@@ -945,6 +952,16 @@ describe("InteractiveMode", () => {
 		// a transcript print, never a death.
 		assert.strictEqual(view.notices.at(-1)?.notice?.text, "no such session");
 		assert.ok(view.notes.every(n => !n.text.includes("no such session")));
+	});
+
+	test("a frontend update notice docks without entering the transcript", () => {
+		const { mode, view } = harness();
+		const quiet = view.notes.length;
+		mode.notice("update.available", "tabit-agent 0.4.0 is available — run npm install -g tabit-agent@latest");
+		assert.strictEqual(view.notices.at(-1)?.notice?.level, "info");
+		assert.strictEqual(view.notices.at(-1)?.notice?.text, "tabit-agent 0.4.0 is available — run npm install -g tabit-agent@latest");
+		assert.strictEqual(view.notices.at(-1)?.overflow, 0);
+		assert.strictEqual(view.notes.length, quiet);
 	});
 
 	test("a report naming any other protocol version is fatal, never limped on", () => {

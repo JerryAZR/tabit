@@ -2,7 +2,7 @@
 
 This package is tabit's primary terminal frontend: a full-screen,
 application-owned viewport with a pinned dock over the
-`tabit-core --json` stdio edge. It speaks protocol **v27** (the mirrored
+`tabit-core --json` stdio edge. It speaks protocol **v28** (the mirrored
 types live in `src/protocol.ts`; FRONTEND.md owns the contract) and keeps
 the backend's crash doctrine: restore the terminal, report the failure,
 and let durable session replay drive recovery.
@@ -30,8 +30,11 @@ The presentation-independent transport and the alt-screen view meet at the
 mode/view seam:
 
 - **Transport and protocol**: `backend.ts` (spawn/stderr ring),
-  `protocol.ts` (v27 types + lenient parse), `mock-backend.ts`
+  `protocol.ts` (v28 types + lenient parse), `mock-backend.ts`
   (protocol-faithful child-process mock), and their offline tests.
+  `update-check.ts` is frontend-only distribution policy: one
+  non-blocking npm check per interactive launch, reported through the
+  mode's ordinary docked info-notice fold, never the wire or transcript.
 - **The handler-table doctrine carries**: one typed handler per wire event;
   the replay pass flows the same table (one rebuild path, FRONTEND.md §7);
   deltas coalesce (~33 ms); unknown frames are logged, never swallowed.

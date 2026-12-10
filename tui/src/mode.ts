@@ -752,6 +752,13 @@ export class InteractiveMode {
 		return this.#cards.size > 0;
 	}
 
+	/** A frontend-originated, process-level info notice. It shares the
+	 *  backend notice fold and its turn-clock lifetime; it never enters
+	 *  the transcript. */
+	notice(id: string, text: string): void {
+		this.#foldNotice(id, { id, level: "info", text });
+	}
+
 	handleFrame(parsed: ParsedServerFrame): void {
 		this.#dispatchFrame(parsed);
 		this.#reportProgramStatus();
@@ -1225,7 +1232,8 @@ export class InteractiveMode {
 			if (s.id === this.#focused) this.#view.setPending(s.pending);
 		},
 		messages_discarded: (s, event) => {
-			s.pending = [];
+			const discarded = new Set(event.messages.map(message => message.id));
+			s.pending = s.pending.filter(message => !discarded.has(message.id));
 			if (s.id === this.#focused) this.#view.setPending(s.pending);
 			this.#view.addNote(s.id, `${event.messages.length} queued message(s) discarded — the backend kept no copy`, "warn");
 		},

@@ -5,7 +5,7 @@ Process: merged back to main as `tui/` (2026-10); work continues on
 `master`. Follow pi's proven patterns (`reports/pi.md`,
 the pi repo); **deviations need justification stated in advance**.
 
-Protocol state: **v27** (synced; see FRONTEND.md's changelog).
+Protocol state: **v28** (synced; see FRONTEND.md's changelog).
 
 ## 1. `/model` picker — landed (f3d4699, v22 sync a7d2283)
 
@@ -187,8 +187,9 @@ badge. The design's stated leftovers live in **Parked** below.
   pattern, no postinstall, exact-versioned — the lockstep). One version
   line for the bundle: TUI and core changes bump it alike. Matrix:
   win-x64 + linux-x64 first (the owner-testable pair), darwin-arm64
-  after a mac test, the rest deferred. SEA standalone exes and
-  self-update machinery are deliberate deferrals.
+  remains blocked on a human Mac test (not currently actionable), and
+  the rest stay deferred. SEA standalone exes remain a deliberate
+  deferral.
 - ~~ROADMAP.md on main still says "omp fork of pi-tui under Bun …~~
   ~~Bun-compiled exe"~~ — amended in the same pass.
 - ~~The merge-back itself~~ — **landed 2026-10**: the branch landed as

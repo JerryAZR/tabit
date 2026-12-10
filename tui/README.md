@@ -18,6 +18,16 @@ tabit -c     # resume the project's newest session
 tabit --help # everything else
 ```
 
+At interactive startup, the app asks npm for a newer `tabit-agent`
+release, respecting your configured registry/mirror without blocking
+the UI. An available release appears as a
+transient dock notice with the update command; it never enters the
+transcript. Updates remain an explicit user action:
+
+```sh
+npm install -g tabit-agent@latest
+```
+
 On a networked first run, the backend downloads the provider/model
 catalog. Run `/login` in the TUI to choose a provider and store an API
 key, then `/model` to choose a model. Keys live in

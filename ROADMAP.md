@@ -30,12 +30,13 @@ The shipped frontend and its npm distribution are documented in
 `tui/README.md` and `tui/DESIGN.md`; the ordered remainder lives in
 `tui/ROADMAP.md`. The cross-cutting items are:
 
-- **macOS arm64 packaging** joins the Windows x64 + Linux x64 matrix
-  after a human test on a Mac. Other platforms and standalone executables
-  stay deferred.
-- **Skill and attachment chips** wait on pi-tui exposing the editor's
-  marker machinery. The shipped interim is the literal skill/attachment
-  tag in the editor, expanded by the backend at the message door.
+- **macOS arm64 packaging (blocked; not currently actionable)** joins
+  the Windows x64 + Linux x64 matrix after a human test on a Mac. Other
+  platforms and standalone executables stay deferred.
+- **Skill and attachment chips (blocked; not currently actionable)** wait
+  on pi-tui exposing the editor's marker machinery. The shipped interim is
+  the literal skill/attachment tag in the editor, expanded by the backend
+  at the message door.
 - **Non-critical QoL** (expanded user-message views, per-child abort,
   additional shortcut keys, and small rendering/navigation improvements)
   is parked in `tui/ROADMAP.md`, not silently scheduled here.
