@@ -325,18 +325,20 @@ impl Session {
         if let Some(hub) = &self.interaction {
             tool_context.insert(hub.capability());
         }
-        // The host-service capability extension envelopes dispatch to
-        // (task 5): `model_prompt` — the envelope's one verb (the ask
-        // verb is gone; asks ride the grammar), billed through this
-        // session's ledger under the caller's name. Snapshotted at
-        // open like every per-run capability (the pair under one lock
-        // — a world refresh must not tear it).
+        // The host-service capability extension envelopes dispatch to:
+        // `model_prompt`, billed through this session's ledger under
+        // the caller's name, and `authorize_modifications`, backed by
+        // the composition's write policy and this session's cwd.
+        // Snapshotted at open like every per-run capability (the pair
+        // under one lock — a world refresh must not tear it).
         let (world_config, world_factory) = self.world_snapshot();
         tool_context.insert(std::sync::Arc::new(crate::services::ExtensionServices::new(
             world_factory,
             world_config,
             selection.clone(),
             self.ledger.clone(),
+            self.write_policy.clone(),
+            self.cwd.clone(),
         ))
             as std::sync::Arc<dyn tabit_engine::tool::services::HostServices>);
         // Subagent support, when mounted: the per-run capability is the

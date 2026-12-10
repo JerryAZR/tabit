@@ -39,6 +39,9 @@
 //! - `tools-model`  — tool `summarize`: calls `model_prompt` (envelope
 //!   verb one, hand-rolled — the any-language proof), answers with
 //!   the completion text (or the verb's error)
+//! - `tools-authorize` — tool `authorize`: calls
+//!   `authorize_modifications` with the argument's path list and
+//!   returns the decisions (or the verb's error)
 //! - `tools-cancel` — tool `hang`: never answers on its own — it
 //!   waits for the host's `cancel` frame (the token-and-detach
 //!   contract's guest half) and then answers CANCELLED; other tools
@@ -65,7 +68,7 @@ fn main() {
         | "late-unknown" => {}
         "die-pre-ack" => std::process::exit(1),
         "tools-echo" | "tools-fail" | "tools-ask" | "tools-shadow" | "tools-model"
-        | "tools-cancel" | "grammar" | "svc-dupe" => {}
+        | "tools-authorize" | "tools-cancel" | "grammar" | "svc-dupe" => {}
         "hooks-allow" | "hooks-skip" | "hooks-ask" | "hooks-hang" => {}
         other => {
             eprintln!("ext-double: unknown behavior `{other}`");
@@ -99,7 +102,7 @@ fn main() {
         // lane — never crash.
         "svc-dupe" => {
             emit(json!({
-                "type": "report", "protocol_version": 6,
+                "type": "report", "protocol_version": 7,
                 "tools": [], "hooks": [], "watch": [],
             }));
             // Both frames in ONE write syscall: the violation exists
@@ -129,13 +132,14 @@ fn main() {
         "tools-ask" => serve_tools(json!([tool_decl("ask")])),
         "tools-shadow" => serve_tools(json!([tool_decl("read")])),
         "tools-model" => serve_tools(json!([tool_decl("summarize")])),
+        "tools-authorize" => serve_tools(json!([tool_decl("authorize")])),
         "tools-cancel" => serve_tools(json!([tool_decl("hang")])),
         behavior @ ("hooks-allow" | "hooks-skip" | "hooks-ask" | "hooks-hang") => {
             serve_hooks(behavior)
         }
         _ => {
             emit(json!({
-                "type": "report", "protocol_version": 6,
+                "type": "report", "protocol_version": 7,
                 "tools": [], "hooks": [], "watch": [],
             }));
             if behavior == "die-post-ack" {
@@ -166,7 +170,7 @@ fn main() {
 /// prepared core takes them (routing by table, lifecycle by parking).
 fn serve_grammar() {
     emit(json!({
-        "type": "report", "protocol_version": 6,
+        "type": "report", "protocol_version": 7,
         "tools": [], "hooks": [],
         "watch": ["session_opened", "interaction_settled"],
     }));
@@ -212,7 +216,7 @@ fn serve_grammar() {
 /// pipe is one lane, and this double keeps it honest.
 fn serve_tools(tools: Value) {
     emit(json!({
-        "type": "report", "protocol_version": 6,
+        "type": "report", "protocol_version": 7,
         "tools": tools, "hooks": [], "watch": [],
     }));
     let behavior = std::env::args().nth(1).unwrap_or_default();
@@ -311,6 +315,37 @@ fn serve_tools(tools: Value) {
                     "details": {"usage": reply["result"]["usage"].clone()},
                 }));
             }
+            "tools-authorize" => {
+                emit(json!({
+                    "type": "service_request",
+                    "request_id": format!("{call_id}-svc"),
+                    "call_id": call_id,
+                    "verb": "authorize_modifications",
+                    "paths": args["paths"].clone(),
+                }));
+                let reply = loop {
+                    let line = read_line();
+                    match serde_json::from_str::<Value>(&line) {
+                        Ok(frame) if frame["type"] == "service_response" => break frame,
+                        _ => continue,
+                    }
+                };
+                if let Some(error) = reply["error"].as_str() {
+                    emit(json!({
+                        "type": "tool_result", "call_id": call_id,
+                        "error": format!("authorize_modifications failed: {error}"),
+                        "report": "", "details": null,
+                    }));
+                    continue;
+                }
+                let decisions = reply["result"]["decisions"].clone();
+                emit(json!({
+                    "type": "tool_result", "call_id": call_id,
+                    "error": null,
+                    "report": format!("EXT-AUTHORIZED:{}", decisions.as_array().map_or(0, Vec::len)),
+                    "details": {"decisions": decisions},
+                }));
+            }
             "tools-cancel" => {
                 // Park on the hang call until the host's cancel frame
                 // arrives for it (other lines are not ours to answer;
@@ -351,7 +386,7 @@ fn serve_tools(tools: Value) {
 /// sequentially. The behavior picks the decision path.
 fn serve_hooks(behavior: &str) {
     emit(json!({
-        "type": "report", "protocol_version": 6,
+        "type": "report", "protocol_version": 7,
         "tools": [], "hooks": [{"event": "tool_call"}], "watch": [],
     }));
     loop {

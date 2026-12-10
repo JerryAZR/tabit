@@ -224,12 +224,17 @@ fn assemble_session(
         .map_err(|e| e.to_string())?
         .gate
         .enabled;
-    let hooks = {
-        let mut stack = if gate_enabled {
-            gate::PermissionGate::stack()
-        } else {
-            tabit_engine::agent::HookStack::new()
+    let permission_gate = gate_enabled.then(gate::PermissionGate::mount);
+    let write_policy: Arc<dyn tabit_engine::tool::services::WritePolicyResolver> =
+        match &permission_gate {
+            Some(gate) => Arc::new(gate.clone()),
+            None => Arc::new(gate::AllowAllWritePolicy),
         };
+    let hooks = {
+        let mut stack = permission_gate.map_or_else(
+            tabit_engine::agent::HookStack::new,
+            gate::PermissionGate::stack_with,
+        );
         if let Some(mounted) = extensions {
             stack = stack.merge(mounted.hooks());
         }
@@ -245,6 +250,7 @@ fn assemble_session(
     .preamble(preamble)
     .world_factory(registry.factory())
     .hooks(hooks)
+    .write_policy_resolver(write_policy)
     .subagents(subagents)
     .skills(skills);
     for tool in mounted {

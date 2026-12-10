@@ -102,7 +102,7 @@
 // Node-path subset mirrors Node's index-based reference algorithms.
 #![allow(clippy::indexing_slicing)]
 
-pub use tool_checker::{build_tool_details, check_tool_call};
+pub use tool_checker::{build_tool_details, check_tool_call, check_tool_call_with_write};
 pub use types::{Action, CheckResult};
 
 pub mod arg_parser;

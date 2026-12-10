@@ -107,6 +107,9 @@ pub struct Session {
     /// The assembly's mounted hook stack (see
     /// [`SessionBuilder::hooks`]); added to every run.
     run_hooks: Option<tabit_engine::agent::HookStack>,
+    /// The composition's write-path policy, used by the extension host
+    /// service. Direct tool gates remain in `run_hooks` above.
+    write_policy: Option<Arc<dyn tabit_engine::tool::services::WritePolicyResolver>>,
     /// The conversation's source of truth (tabit-log): owned here,
     /// forever — the engine never holds it; the handler folds at the
     /// item arms (steer drained → fold, batch settled → fold_all,

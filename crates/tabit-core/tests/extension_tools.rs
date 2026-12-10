@@ -995,6 +995,131 @@ fn a_model_prompt_round_trips_through_the_session() {
     }
 }
 
+/// Drive one authorization batch through the real backend, extension,
+/// and scripted provider, returning its ordered wire decisions.
+fn run_authorization(
+    stage: &Stage,
+    marker: &str,
+    arguments: serde_json::Value,
+) -> Vec<serde_json::Value> {
+    let count = arguments["paths"].as_array().expect("path array").len();
+    let report = format!("EXT-AUTHORIZED:{count}");
+    scripted_turns(
+        stage,
+        &[
+            (
+                marker.to_string(),
+                sse_tool_call("call-1", "authorize", &arguments.to_string()),
+            ),
+            (report.clone(), sse_text("all done")),
+        ],
+    );
+    let mut backend = spawn_backend(stage, &[]);
+    let (session, _catalog, _skills) = handshake(&mut backend);
+    backend.send(&to_wire_line(&SessionCommand::Message {
+        session,
+        text: marker.to_string(),
+        origin: MessageOrigin::Human,
+    }));
+    let mut decisions = None;
+    loop {
+        match backend.next_frame() {
+            ServerFrame::Event(frame) => match frame.event {
+                SessionEvent::ToolResult {
+                    content,
+                    details,
+                    status,
+                    ..
+                } => {
+                    assert!(matches!(status, tabit_protocol::ToolResultStatus::Success));
+                    assert!(content.contains(&report), "{content}");
+                    let details = details.expect("authorization decisions");
+                    decisions = Some(
+                        details["decisions"]
+                            .as_array()
+                            .expect("decision array")
+                            .clone(),
+                    );
+                }
+                SessionEvent::InteractionRequest { .. } => {
+                    panic!("the no-batch-UI slice denies ask paths without opening a card")
+                }
+                SessionEvent::RunFinished { output, .. } => {
+                    assert_eq!(output, "all done");
+                    return decisions.expect("the authorization result preceded the terminal");
+                }
+                SessionEvent::RunFailed { message, .. } => panic!("the run failed: {message}"),
+                _ => {}
+            },
+            ServerFrame::Control(control) => panic!("unexpected control frame: {control:?}"),
+        }
+    }
+}
+
+/// Extension protocol v7 over the real backend: the extension's batch
+/// reaches the built-in write policy, with independent per-path results.
+#[test]
+fn modification_authorization_round_trips_through_the_session() {
+    let stage = stage(
+        "authorize-modifications",
+        &[("authorizer", "tools-authorize")],
+    );
+    #[cfg(windows)]
+    let outside = "C:/Windows/system32/gate-test.txt";
+    #[cfg(not(windows))]
+    let outside = "/etc/gate-test.txt";
+    let decisions = run_authorization(
+        &stage,
+        "authorize-modifications-81c4",
+        serde_json::json!({
+            "paths": [
+                "relative-allowed.txt",
+                format!("{}/.git/config", stage.work.display()),
+                outside,
+            ]
+        }),
+    );
+    assert_eq!(decisions.len(), 3);
+    assert_eq!(decisions[0]["decision"], "allow");
+    assert_eq!(decisions[1]["decision"], "deny");
+    assert!(
+        decisions[1]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("batch approval is not available")),
+        "{decisions:?}"
+    );
+    assert_eq!(decisions[2]["decision"], "deny");
+    assert!(
+        decisions[2]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Writing outside allowed locations")),
+        "{decisions:?}"
+    );
+}
+
+#[test]
+fn modification_authorization_honors_the_disabled_gate() {
+    let stage = stage("authorize-disabled", &[("authorizer", "tools-authorize")]);
+    std::fs::write(
+        &stage.settings,
+        "[gate]\nenabled = false\n\n[catalog]\nauto_update = false\n",
+    )
+    .expect("disabled-gate settings");
+    #[cfg(windows)]
+    let outside = "C:/Windows/system32/gate-test.txt";
+    #[cfg(not(windows))]
+    let outside = "/etc/gate-test.txt";
+    let decisions = run_authorization(
+        &stage,
+        "authorize-disabled-91e2",
+        serde_json::json!({"paths": [outside]}),
+    );
+    assert_eq!(
+        decisions.as_slice(),
+        &[serde_json::json!({"decision": "allow"})]
+    );
+}
+
 // ── the built-in permission gate (pi-sanity's policy, in-process) ──
 
 /// The empty-stage handshake: `extensions_available` never announces

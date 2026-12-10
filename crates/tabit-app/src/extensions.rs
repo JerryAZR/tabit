@@ -265,10 +265,10 @@ fn proxy(handle: ExtensionHandle, extension: String, decl: ToolDecl) -> DynamicT
             let (handle, tool, extension) = (handle.clone(), tool.clone(), extension.clone());
             Box::pin(async move {
                 // The envelope lane: the session's host-service
-                // capability rides along (verb zero asks, verb one
-                // model prompts); without one, asks answer dismissed
-                // and verbs error (the lane's fail-closed, same as
-                // core tools).
+                // capability rides along for model prompts and
+                // modification authorization; without one, asks
+                // answer dismissed and verbs error (the lane's
+                // fail-closed, same as core tools).
                 let services = context
                     .get::<Arc<dyn tabit_engine::tool::services::HostServices>>()
                     .cloned();

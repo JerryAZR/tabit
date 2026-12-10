@@ -645,6 +645,17 @@ impl crate::tool::services::HostServices for StubServices {
     {
         Box::pin(async { Err("stub: no services".to_string()) })
     }
+
+    fn authorize_modifications(
+        &self,
+        _caller: &str,
+        _paths: Vec<String>,
+    ) -> futures::future::BoxFuture<
+        'static,
+        Result<Vec<crate::tool::services::ModificationDecision>, String>,
+    > {
+        Box::pin(async { Err("stub: no services".to_string()) })
+    }
 }
 
 /// The capability getters read the run's capability map verbatim — a

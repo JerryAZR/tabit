@@ -34,8 +34,9 @@
 //! session event — it crosses the pipe by the stdio's local
 //! subscription and surfaces origin-stamped at the host's intake),
 //! `ask` (emit an interaction request, await the routed answer),
-//! `complete` (one bare model completion, call-correlated), and
-//! `cancelled` (the cooperative abort poll).
+//! `complete` (one bare model completion, call-correlated),
+//! `authorize_modifications` (one call-correlated batch of path
+//! decisions), and `cancelled` (the cooperative abort poll).
 //!
 //! The wire laws this side of the pipe: a tool call, a hook, a
 //! service request are asks (the taxonomy ruling) — each arriving
@@ -61,7 +62,7 @@ use std::io::Write as _;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tabit_ext::protocol::{
     EXTENSION_PROTOCOL_VERSION, ExtFrame, HOST_TO_EXT_TAGS, HookResult, HostFrame,
@@ -327,7 +328,7 @@ macro_rules! schema_for {
     }};
 }
 
-/// The handler context: the four directions plus the abort poll.
+/// The handler context: the host interactions plus the abort poll.
 /// Cheap to clone (one `Arc` and an optional correlation); valid for
 /// the handler's invocation — the correlation it carries names the
 /// call or consultation the host would cancel.
@@ -468,26 +469,18 @@ impl Ctx {
             .answer(id, KIND_INTERACTION, Box::new(payload));
     }
 
-    /// One bare model completion (the envelope's one verb):
-    /// complete-only, `max_tokens` capped by the host. `model` is an
-    /// optional provider/model or bare-id reference; absent means
-    /// the session's current model. Usage bills to the session under
-    /// this extension's name and rides the result. Needs a call or
-    /// consultation correlation — a watch observes, it does not
-    /// spend.
+    /// One bare model completion: complete-only, `max_tokens` capped
+    /// by the host. `model` is an optional provider/model or bare-id
+    /// reference; absent means the session's current model. Usage
+    /// bills to the session under this extension's name and rides the
+    /// result. Needs a call or consultation correlation — a watch
+    /// observes, it does not spend.
     pub async fn complete(
         &self,
         prompt: &str,
         model: Option<&str>,
         max_tokens: Option<u64>,
     ) -> Result<ModelPrompt, String> {
-        let Some(call_id) = &self.correlation else {
-            return Err(
-                "model completions need a call correlation — a watch observes, it does not spend"
-                    .to_string(),
-            );
-        };
-        let id = uuid::Uuid::now_v7().to_string();
         let mut verb = ServiceVerb::ModelPrompt {
             prompt: prompt.to_string(),
             model: None,
@@ -496,6 +489,72 @@ impl Ctx {
         if let (Some(model), ServiceVerb::ModelPrompt { model: slot, .. }) = (model, &mut verb) {
             *slot = Some(model.to_string());
         }
+        let result = self
+            .service_request(
+                verb,
+                "model completions need a call correlation — a watch observes, it does not spend",
+            )
+            .await?;
+        Ok(ModelPrompt {
+            text: result["text"].as_str().unwrap_or_default().to_string(),
+            input_tokens: result["usage"]["input_tokens"].as_u64().unwrap_or_default(),
+            output_tokens: result["usage"]["output_tokens"]
+                .as_u64()
+                .unwrap_or_default(),
+            total_tokens: result["usage"]["total_tokens"].as_u64().unwrap_or_default(),
+        })
+    }
+
+    /// Authorize one batch of filesystem modifications. The returned
+    /// decisions correspond one-for-one with `paths`, in the same
+    /// order. Needs a call or consultation correlation. A missing,
+    /// malformed, or wrong-length response is an error; no decision is
+    /// ever synthesized, and denial is distinct from transport
+    /// failure.
+    pub async fn authorize_modifications(
+        &self,
+        paths: Vec<String>,
+    ) -> Result<Vec<ModificationDecision>, String> {
+        let expected = paths.len();
+        let result = self
+            .service_request(
+                ServiceVerb::AuthorizeModifications { paths },
+                "modification authorization needs a call correlation — a watch observes, it does not authorize",
+            )
+            .await?;
+        let response: ModificationDecisionResponse = serde_json::from_value(result)
+            .map_err(|error| format!("malformed authorize_modifications response: {error}"))?;
+        if response.decisions.len() != expected {
+            return Err(format!(
+                "malformed authorize_modifications response: {} decisions for {expected} paths",
+                response.decisions.len()
+            ));
+        }
+        response
+            .decisions
+            .into_iter()
+            .enumerate()
+            .map(|(index, decision)| {
+                parse_modification_decision(decision).map_err(|error| {
+                    format!("malformed authorize_modifications response: decision {index}: {error}")
+                })
+            })
+            .collect()
+    }
+
+    /// The service envelope's shared request lifecycle: correlation,
+    /// mint, hold, write, and await. Deliberately no cancellation race
+    /// here — this preserves `complete`'s existing lifecycle for both
+    /// verbs.
+    async fn service_request(
+        &self,
+        verb: ServiceVerb,
+        correlation_error: &str,
+    ) -> Result<Value, String> {
+        let Some(call_id) = &self.correlation else {
+            return Err(correlation_error.to_string());
+        };
+        let id = uuid::Uuid::now_v7().to_string();
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<ServiceReply>();
         let owner = call_id.clone();
         self.shared
@@ -519,17 +578,7 @@ impl Ctx {
             .map_err(|_| "the host closed the pipe".to_string())?;
         match reply.error {
             Some(message) => Err(message),
-            None => {
-                let result = reply.result.unwrap_or_else(|| json!({}));
-                Ok(ModelPrompt {
-                    text: result["text"].as_str().unwrap_or_default().to_string(),
-                    input_tokens: result["usage"]["input_tokens"].as_u64().unwrap_or_default(),
-                    output_tokens: result["usage"]["output_tokens"]
-                        .as_u64()
-                        .unwrap_or_default(),
-                    total_tokens: result["usage"]["total_tokens"].as_u64().unwrap_or_default(),
-                })
-            }
+            None => Ok(reply.result.unwrap_or_else(|| json!({}))),
         }
     }
 }
@@ -539,6 +588,46 @@ impl Ctx {
 struct ServiceReply {
     result: Option<Value>,
     error: Option<String>,
+}
+
+/// The authorization for one requested path, in request order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModificationDecision {
+    Allow,
+    Deny { reason: Option<String> },
+}
+
+/// The strict success shape of `authorize_modifications`. Entries stay
+/// as values until their exact per-variant fields have been checked:
+/// Serde's internally-tagged unit variants otherwise ignore extras.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModificationDecisionResponse {
+    decisions: Vec<Value>,
+}
+
+fn parse_modification_decision(value: Value) -> Result<ModificationDecision, String> {
+    let Value::Object(mut fields) = value else {
+        return Err("expected an object".to_string());
+    };
+    let decision = fields
+        .remove("decision")
+        .and_then(|value| value.as_str().map(str::to_string))
+        .ok_or_else(|| "missing or non-string `decision`".to_string())?;
+    match decision.as_str() {
+        "allow" if fields.is_empty() => Ok(ModificationDecision::Allow),
+        "allow" => Err("`allow` accepts no other fields".to_string()),
+        "deny" if fields.keys().all(|key| key == "reason") => {
+            let reason = match fields.remove("reason") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(reason)) => Some(reason),
+                Some(_) => return Err("`reason` must be a string or null".to_string()),
+            };
+            Ok(ModificationDecision::Deny { reason })
+        }
+        "deny" => Err("`deny` accepts only `reason`".to_string()),
+        _ => Err(format!("unknown decision `{decision}`")),
+    }
 }
 
 /// A completed model completion as the SDK hands it to the author.
@@ -1659,6 +1748,159 @@ pub(crate) mod tests {
             .await
             .expect("a line crossed the pipe")
             .expect("the pipe lives")
+    }
+
+    /// Drive one authorization through the real guest hold/intake path,
+    /// answering the request that actually crossed the pipe.
+    async fn authorization_with_reply(
+        paths: Vec<String>,
+        result: Option<Value>,
+        error: Option<String>,
+    ) -> Result<Vec<ModificationDecision>, String> {
+        let (shared, mut pipe_rx) = shared_with_pipe();
+        let ctx = Ctx {
+            correlation: Some("call-auth".to_string()),
+            token: CancellationToken::new(),
+            shared: shared.clone(),
+        };
+        let expected_paths = paths.clone();
+        let pending = tokio::spawn(async move { ctx.authorize_modifications(paths).await });
+        let line = next_pipe_line(&mut pipe_rx).await;
+        let request_id = match serde_json::from_str::<ExtFrame>(&line).expect("request frame") {
+            ExtFrame::ServiceRequest {
+                request_id,
+                call_id,
+                verb: ServiceVerb::AuthorizeModifications { paths },
+            } => {
+                assert_eq!(call_id, "call-auth");
+                assert_eq!(paths, expected_paths);
+                request_id
+            }
+            _ => panic!("authorization emitted the wrong frame: {line}"),
+        };
+        let response = HostFrame::ServiceResponse {
+            request_id,
+            result,
+            error,
+        };
+        dispatch_line(
+            &shared,
+            &serde_json::to_string(&response).expect("response serializes"),
+            &Arc::new(Vec::new()),
+            &Arc::new(Vec::new()),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), pending)
+            .await
+            .expect("authorization resolves")
+            .expect("authorization task joins")
+    }
+
+    #[tokio::test]
+    async fn modification_authorization_returns_typed_decisions_in_order() {
+        let decisions = authorization_with_reply(
+            vec![
+                "src/lib.rs".to_string(),
+                "README.md".to_string(),
+                "Cargo.toml".to_string(),
+            ],
+            Some(json!({
+                "decisions": [
+                    {"decision": "allow"},
+                    {"decision": "deny", "reason": "protected"},
+                    {"decision": "deny"},
+                ]
+            })),
+            None,
+        )
+        .await
+        .expect("valid decisions");
+        assert_eq!(
+            decisions,
+            vec![
+                ModificationDecision::Allow,
+                ModificationDecision::Deny {
+                    reason: Some("protected".to_string()),
+                },
+                ModificationDecision::Deny { reason: None },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn modification_authorization_requires_an_invocation_correlation() {
+        let (shared, mut pipe_rx) = shared_with_pipe();
+        let error = Ctx::watch_context(shared)
+            .authorize_modifications(vec!["src/lib.rs".to_string()])
+            .await
+            .expect_err("a watch cannot authorize modifications");
+        assert!(error.contains("call correlation"), "{error}");
+        assert!(
+            pipe_rx.try_recv().is_err(),
+            "the rejected request never crossed the pipe"
+        );
+    }
+
+    #[tokio::test]
+    async fn modification_authorization_preserves_service_errors() {
+        let error = authorization_with_reply(
+            vec!["src/lib.rs".to_string()],
+            None,
+            Some("policy service unavailable".to_string()),
+        )
+        .await
+        .expect_err("the service failed");
+        assert_eq!(error, "policy service unavailable");
+    }
+
+    #[tokio::test]
+    async fn modification_authorization_rejects_missing_and_malformed_results() {
+        let error = authorization_with_reply(vec!["src/lib.rs".to_string()], None, None)
+            .await
+            .expect_err("a missing result is not an allow");
+        assert!(
+            error.contains("malformed authorize_modifications response"),
+            "{error}"
+        );
+
+        let malformed = [
+            json!({}),
+            json!({"decisions": null}),
+            json!({"decisions": [{}]}),
+            json!({"decisions": [{"decision": "maybe"}]}),
+            json!({"decisions": [{"decision": "deny", "reason": 7}]}),
+            json!({"decisions": [{"decision": "allow", "reason": "unexpected"}]}),
+            json!({"decisions": [{"decision": "allow"}], "extra": true}),
+        ];
+        for result in malformed {
+            let error = authorization_with_reply(
+                vec!["src/lib.rs".to_string()],
+                Some(result.clone()),
+                None,
+            )
+            .await
+            .expect_err("malformed decisions must fail closed");
+            assert!(
+                error.contains("malformed authorize_modifications response"),
+                "{result}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn modification_authorization_rejects_wrong_length_results() {
+        for decisions in [
+            vec![],
+            vec![json!({"decision": "allow"}), json!({"decision": "allow"})],
+        ] {
+            let error = authorization_with_reply(
+                vec!["src/lib.rs".to_string()],
+                Some(json!({"decisions": decisions})),
+                None,
+            )
+            .await
+            .expect_err("a decision count mismatch is not an allow");
+            assert!(error.contains("decisions for 1 paths"), "{error}");
+        }
     }
 
     /// A call for an undeclared tool answers its error over the pipe

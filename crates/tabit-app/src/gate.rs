@@ -18,6 +18,7 @@
 use serde_json::json;
 use tabit_engine::agent::hook::{AgentHook, HookContext, ToolCall, ToolCallAction};
 use tabit_engine::tool::interaction::InteractionOutcome;
+use tabit_engine::tool::services::{WritePolicy, WritePolicyCheck, WritePolicyResolver};
 
 /// The gate: the default rule set plus the ask. Shared across
 /// sessions like every hook member (stateless per call — the policy
@@ -41,13 +42,25 @@ impl PermissionGate {
     /// whatever the extension mount carries (the cheap in-process
     /// checks run first; extensions see what survived).
     pub fn stack() -> tabit_engine::agent::HookStack {
+        Self::stack_with(Self::mount())
+    }
+
+    /// Mount an already-built gate so the same policy object can also
+    /// serve extension modification authorization.
+    pub fn stack_with(gate: Self) -> tabit_engine::agent::HookStack {
         let mut stack = tabit_engine::agent::HookStack::new();
-        stack.push(Self::mount());
+        stack.push(gate);
         stack
     }
 }
 
 impl PermissionGate {
+    /// The pure write-path half of the existing gate. Direct tool calls
+    /// and the extension host service both evaluate through this method.
+    fn evaluate_write(&self, path: &str) -> tabit_gate::CheckResult {
+        tabit_gate::checker_write::check_write(path, &self.config)
+    }
+
     /// The execution action for arguments the gate may have
     /// rewritten: the rewritten map becomes the effective arguments,
     /// so the tool and every later hook see the same paths the gate
@@ -88,7 +101,11 @@ impl AgentHook for PermissionGate {
             &self.config,
             tabit_gate::path_utils::Platform::native(),
         );
-        let Some(result) = tabit_gate::check_tool_call(call.tool_name, &args, &self.config) else {
+        let Some(result) =
+            tabit_gate::check_tool_call_with_write(call.tool_name, &args, &self.config, |path| {
+                self.evaluate_write(path)
+            })
+        else {
             // No rule names this tool: pass through silently.
             return Self::execute(args, rewritten);
         };
@@ -154,6 +171,29 @@ impl AgentHook for PermissionGate {
     }
 }
 
+impl WritePolicyResolver for PermissionGate {
+    fn check_write(&self, path: &str) -> WritePolicyCheck {
+        let result = self.evaluate_write(path);
+        let policy = match result.action {
+            tabit_gate::types::Action::Allow => WritePolicy::Allow,
+            tabit_gate::types::Action::Ask => WritePolicy::Ask,
+            tabit_gate::types::Action::Deny => WritePolicy::Deny,
+        };
+        WritePolicyCheck::new(policy, result.reason)
+    }
+}
+
+/// The explicit policy used when `[gate].enabled = false`. This is not an
+/// absent-resolver fallback: it records the user's deliberate opt-out while
+/// keeping extension authorization consistent with direct tools.
+pub struct AllowAllWritePolicy;
+
+impl WritePolicyResolver for AllowAllWritePolicy {
+    fn check_write(&self, _path: &str) -> WritePolicyCheck {
+        WritePolicyCheck::new(WritePolicy::Allow, None)
+    }
+}
+
 /// The skip: pi-sanity's block shape — the call did not run, the
 /// agent is told why, and the turn continues.
 fn skip(reason: Option<String>, call: ToolCall<'_>) -> ToolCallAction {
@@ -216,6 +256,35 @@ mod tests {
             PermissionGate::mount(),
             tabit_gate::path_permission::default_context(),
         )
+    }
+
+    #[test]
+    fn the_write_policy_resolver_reuses_the_gate_rules_and_honors_disable() {
+        let (gate, paths) = gate();
+        assert_eq!(gate.check_write("/dev/null").policy, WritePolicy::Allow);
+        assert_eq!(
+            gate.check_write(&format!("{}/gate-ask-test.txt", paths.home))
+                .policy,
+            WritePolicy::Ask
+        );
+
+        #[cfg(windows)]
+        let outside = "C:/Windows/system32/gate-test.txt";
+        #[cfg(not(windows))]
+        let outside = "/etc/gate-test.txt";
+        let denied = gate.check_write(outside);
+        assert_eq!(denied.policy, WritePolicy::Deny);
+        assert!(
+            denied
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("Writing outside allowed locations"))
+        );
+        assert_eq!(
+            AllowAllWritePolicy.check_write(outside).policy,
+            WritePolicy::Allow,
+            "the explicit disabled-gate policy matches direct tools with no gate mounted"
+        );
     }
 
     fn ctx(user: Option<&std::sync::Arc<ScriptedUser>>) -> HookContext {

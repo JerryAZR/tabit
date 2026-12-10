@@ -30,6 +30,7 @@ pub struct SessionBuilder {
     /// default, or [`Self::world_factory`]) tracks the world.
     pub(super) factory_custom: bool,
     pub(super) run_hooks: Option<tabit_engine::agent::HookStack>,
+    pub(super) write_policy: Option<Arc<dyn tabit_engine::tool::services::WritePolicyResolver>>,
     pub(super) subagent_parts: Option<Arc<crate::subagent::SubagentParts>>,
     pub(super) skills: Option<Arc<crate::skills::Skills>>,
 }
@@ -84,6 +85,7 @@ impl SessionBuilder {
             model_factory: default_factory,
             factory_custom: false,
             run_hooks: None,
+            write_policy: None,
             subagent_parts: None,
             skills: None,
         })
@@ -114,6 +116,17 @@ impl SessionBuilder {
     /// Register a runtime-defined tool available to every outer loop.
     pub fn dynamic_tool(mut self, tool: DynamicTool) -> Self {
         self.tools.push(tool);
+        self
+    }
+
+    /// Install the composition's write-path policy for extension
+    /// modification authorization. This is dependency wiring from
+    /// `tabit-app`, not a second tool-hook or custom-policy surface.
+    pub fn write_policy_resolver(
+        mut self,
+        resolver: Arc<dyn tabit_engine::tool::services::WritePolicyResolver>,
+    ) -> Self {
+        self.write_policy = Some(resolver);
         self
     }
 

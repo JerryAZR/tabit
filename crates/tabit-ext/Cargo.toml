@@ -17,9 +17,8 @@ doctest = true
 [dependencies]
 # BoxFuture — the HostServices verbs' return shape.
 futures = { workspace = true }
-# The host-service verbs — the supervisor relays `model_prompt` (the
-# service envelope's one verb) through the engine's `HostServices`,
-# usage billed through the session's ledger.
+# The host-service verbs — the supervisor relays model prompts and
+# modification authorization through the engine's `HostServices`.
 tabit-engine = { path = "../tabit-engine", version = "0.3.2", default-features = false }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

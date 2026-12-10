@@ -27,19 +27,21 @@
 //! `ack` declaring the watched event kinds. v3 deletes the service
 //! envelope's interaction ask (verb zero): the routing
 //! generalization's direct grammar emission superseded it, and a
-//! wrapper nobody needs is deleted, not windowed — `model_prompt`
-//! is the envelope's one verb. v4 makes hook answers per-point (the
+//! wrapper nobody needs is deleted, not windowed. v4 makes hook
+//! answers per-point (the
 //! 2026-09 ruling): the one `HookDecision` union dies, `hook_result`
 //! carries the point's own answer type serialized
 //! ([`tabit_protocol::points`]) — one shared definition on both ends,
-//! no hand-kept wire mirror.
+//! no hand-kept wire mirror. v7 adds `authorize_modifications`: one
+//! correlated batch of paths in, exactly one allow/deny decision per
+//! path out, in request order.
 
 use serde::{Deserialize, Serialize};
 
 /// The extension protocol this host speaks. A guest reporting a
 /// different version is killed at the report — the pipe is a
 /// frozen contract, not a negotiated one.
-pub const EXTENSION_PROTOCOL_VERSION: u32 = 6;
+pub const EXTENSION_PROTOCOL_VERSION: u32 = 7;
 
 /// The correlation-kind tags of the dialect's round-trips — the tag
 /// of the response frame that answers each (the correlation-kind
@@ -205,6 +207,11 @@ pub enum ServiceVerb {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_tokens: Option<u64>,
     },
+    /// Authorize one batch of filesystem modifications (v7). The
+    /// response's `result` is `{ "decisions": [...] }`, with exactly
+    /// one `{ "decision": "allow" }` or
+    /// `{ "decision": "deny", "reason": ... }` per path, in order.
+    AuthorizeModifications { paths: Vec<String> },
 }
 
 /// A tool result on the wire: the report text plus the optional
@@ -487,14 +494,61 @@ mod tests {
     }
 
     #[test]
+    fn modification_authorization_round_trips_through_the_envelope() {
+        let request = ExtFrame::ServiceRequest {
+            request_id: "call-7-svc-2".to_string(),
+            call_id: "call-7".to_string(),
+            verb: ServiceVerb::AuthorizeModifications {
+                paths: vec!["src/lib.rs".to_string(), "README.md".to_string()],
+            },
+        };
+        let line = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            line,
+            r#"{"type":"service_request","request_id":"call-7-svc-2","call_id":"call-7","verb":"authorize_modifications","paths":["src/lib.rs","README.md"]}"#
+        );
+        match serde_json::from_str::<ExtFrame>(&line).unwrap() {
+            ExtFrame::ServiceRequest {
+                verb: ServiceVerb::AuthorizeModifications { paths },
+                ..
+            } => assert_eq!(paths, vec!["src/lib.rs", "README.md"]),
+            _ => panic!("wrong frame"),
+        }
+
+        let expected = Some(serde_json::json!({
+            "decisions": [
+                {"decision": "allow"},
+                {"decision": "deny", "reason": "protected by policy"},
+            ]
+        }));
+        let response = HostFrame::ServiceResponse {
+            request_id: "call-7-svc-2".to_string(),
+            result: expected.clone(),
+            error: None,
+        };
+        let line = serde_json::to_string(&response).unwrap();
+        assert_eq!(
+            line,
+            r#"{"type":"service_response","request_id":"call-7-svc-2","result":{"decisions":[{"decision":"allow"},{"decision":"deny","reason":"protected by policy"}]}}"#
+        );
+        match serde_json::from_str::<HostFrame>(&line).unwrap() {
+            HostFrame::ServiceResponse { result, error, .. } => {
+                assert_eq!(result, expected);
+                assert_eq!(error, None);
+            }
+            _ => panic!("wrong frame"),
+        }
+    }
+
+    #[test]
     fn the_service_envelope_round_trips() {
         // v3: the ask verb is gone — an ask frame no longer parses
         // (the grammar's interaction_request carries asks now).
         let ask_line = r#"{"type":"service_request","request_id":"r","call_id":"c","verb":"ask","ui_type":"native:select_any","payload":{}}"#;
         assert!(serde_json::from_str::<ExtFrame>(ask_line).is_err());
 
-        // The one verb: the model completion request, optional fields
-        // absent by default and round-tripping.
+        // The model completion request, optional fields absent by
+        // default and round-tripping.
         let prompt = ExtFrame::ServiceRequest {
             request_id: "hello-2-svc-1".to_string(),
             call_id: "hello-2-h3".to_string(),

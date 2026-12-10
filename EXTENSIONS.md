@@ -85,7 +85,7 @@ provider relay), `child-ext` (owned subagent children).
 six laws:
 
 1. **You speak first.** Your very first stdout line is the report:
-   `{"type":"report","protocol_version":6,"tools":[…],"hooks":[…],
+   `{"type":"report","protocol_version":7,"tools":[…],"hooks":[…],
    "watch":[…]}` — `tools` carry `name`/`description`/`schema`
    (JSON Schema), `hooks` name declared hook points, `watch` names
    watched event tags. What you report is what you serve.
@@ -319,8 +319,9 @@ The four directions, one sentence each:
   its answer: the answer IS its settle, and lingering would only
   leak. Unknown ids are the race's tolerated drop.
 
-Report-model contract (extension protocol **v6**; v6 follows frontend
-protocol v28's required `message.origin` provenance field): the guest speaks
+Report-model contract (extension protocol **v7**; v7 adds
+`authorize_modifications`; v6 followed frontend protocol v28's required
+`message.origin` provenance field): the guest speaks
 first — its `report` (protocol version, tool/hook/watch
 declarations) is its first line on the pipe. The host version-checks
 it and kills a mismatched guest within the boot bound — the check
@@ -335,7 +336,7 @@ registration.
 The service envelope's ask (verb zero) is **deleted** (extension
 protocol v3): an extension that can emit an `interaction_request`
 needs no wrapper, and a wrapper nobody needs goes, not windows.
-`model_prompt` is the envelope's one verb. The SDK's ask helper is
+The SDK's ask helper is
 the emission-and-await flow over the grammar; abandonment is the
 run's cancellation (the guest reads its cancel frame as the ask
 resolving dismissed, and the call fails cancelled at the leash).
@@ -684,8 +685,7 @@ shared grammar (the SDK's `Ctx::ask`) and awaits the routed
 response by id — no envelope wrapper (a wrapper nobody needs
 goes, not windows). The dual-id attribution pattern every envelope
 verb rides — the request id, plus the correlation to the in-flight
-call that routes the request to its session — survives in
-`model_prompt`, which bills to the session the same way.
+call that routes the request to its session — survives in both verbs.
 
 Verb one: **`model_prompt`** — prompt content + a model ref (or the
 session's), capped `max_tokens`, complete-only (no streaming over the
@@ -693,22 +693,45 @@ pipe for v1). Usage bills to the session **tagged with the extension
 identity** — spend is visible and attributed (the auto-title shape:
 this verb is what makes the attribution story real).
 
-**Shipped (2026-09)**: the envelope is `service_request { request_id,
+Verb two (extension protocol **v7**): **`authorize_modifications`** —
+a batch of filesystem locations whose modifications the extension wants
+to apply. The request is `{ paths: [...] }`; locations carry no
+create/write/delete distinction. Relative paths resolve against the
+session cwd; an empty path is invalid input. The successful result is
+`{ decisions: [...] }`, exactly
+one `{ decision: "allow" }` or `{ decision: "deny", reason? }` per
+input, in request order; the SDK rejects a missing, malformed, or
+wrong-length answer rather than synthesizing an allow. This is a narrow
+host service, not general nested tool execution.
+
+The policy is the composition's existing **write-path resolver**, shared
+with direct tool gates rather than reimplemented by the extension. It is
+not the generic tool-call `HookStack` and is not a new custom-policy
+extension point. Static allow/deny verdicts apply per path. Until the
+batch approval UI lands, an `ask` verdict resolves to deny with an
+explicit batch-approval-unavailable reason; a raw `ask` never crosses
+the service boundary. `[gate].enabled = false` installs an explicit
+allow-all resolver, matching direct tools. A service error authorizes
+nothing, and each request covers one change set without creating a
+durable grant.
+
+**Shipped**: the envelope is `service_request { request_id,
 call_id, verb, …payload }` in / `service_response { request_id,
-result?, error? }` out; `model_prompt` is its one verb. The capability —
-`HostServices`, in tabit-engine beside `UserInteraction` (the contexts
-are the carriers) — is snapshotted per run into the tool context;
-`model_prompt` is a BARE completion (no preamble, no tools, no
-history, its own standalone conversation and cache route — the
-subagent key ruling applied to extensions), hard-capped at 4096
-output tokens. Billing: one record, three views — the serving model's
-row, the session's totals, and the extension's own tally
-(`extension_usage` in the session's stats; not persisted — no log
-entry carries it, the recorded v1 gap). The demo is `autotitle-ext`
-(tool_result hook → one prompt per session; the title lands on stderr
-until a session-title surface exists). The run-end hook point it
-ultimately wants is its own slice with the ENGINE.md amendment pause
-points require.
+result?, error? }` out. The capability — `HostServices`, in
+tabit-engine beside `UserInteraction` (the contexts are the carriers) —
+is snapshotted per run into the tool context. `model_prompt` is a BARE
+completion (no preamble, no tools, no history, its own standalone
+conversation and cache route — the subagent key ruling applied to
+extensions), hard-capped at 4096 output tokens. Billing: one record,
+three views — the serving model's row, the session's totals, and the
+extension's own tally (`extension_usage` in the session's stats; not
+persisted — no log entry carries it, the recorded v1 gap). The demo is
+`autotitle-ext` (tool_result hook → one prompt per session; the title
+lands on stderr until a session-title surface exists). The run-end hook
+point it ultimately wants is its own slice with the ENGINE.md amendment
+pause points require. `authorize_modifications` is exposed in the SDK as
+`Ctx::authorize_modifications` and is restricted to tool/hook-correlated
+contexts.
 
 ## Interaction is the standard UI-event model (2026-08)
 

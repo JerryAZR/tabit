@@ -34,6 +34,18 @@ pub fn check_tool_call(
     input: &Map<String, Value>,
     config: &SanityConfig,
 ) -> Option<CheckResult> {
+    check_tool_call_with_write(tool_name, input, config, |path| check_write(path, config))
+}
+
+/// [`check_tool_call`] with the write-path resolver supplied by the caller.
+/// The application uses this to give direct tools and extension-originated
+/// modifications the same policy port without changing bash/read behavior.
+pub fn check_tool_call_with_write(
+    tool_name: &str,
+    input: &Map<String, Value>,
+    config: &SanityConfig,
+    mut write: impl FnMut(&str) -> CheckResult,
+) -> Option<CheckResult> {
     let checks = config.tools.rules.get(tool_name)?;
     let checks = checks.as_slice();
 
@@ -51,7 +63,7 @@ pub fn check_tool_call(
         for value in values {
             let check_result = match check.check {
                 crate::config::CheckKind::Read => check_read(&value, config),
-                crate::config::CheckKind::Write => check_write(&value, config),
+                crate::config::CheckKind::Write => write(&value),
                 crate::config::CheckKind::Bash => check_bash(&value, config),
             };
             if check_result.action != Action::Allow {

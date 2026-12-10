@@ -47,7 +47,9 @@ use crate::protocol::{
     KIND_SERVICE_RESPONSE, KIND_TOOL_RESULT, Report, ServiceVerb, ToolDecl, ToolWireResult,
 };
 use std::io::Write;
-use tabit_engine::tool::services::{HostServices, ModelPromptOk, ModelPromptRequest, ServiceUsage};
+use tabit_engine::tool::services::{
+    HostServices, ModelPromptOk, ModelPromptRequest, ModificationDecision, ServiceUsage,
+};
 use tabit_wire::node::{AnswerOutcome, Channel, Locality, Node, parse_shared, violation_panic};
 use tabit_wire::process::ChildWrapper;
 use tabit_wire::process::{self, wrap_command};
@@ -1071,6 +1073,22 @@ async fn supervise(
     );
 }
 
+/// Fold a verb's typed outcome into the envelope's one response shape.
+fn service_response(request_id: String, outcome: Result<serde_json::Value, String>) -> HostFrame {
+    match outcome {
+        Ok(result) => HostFrame::ServiceResponse {
+            request_id,
+            result: Some(result),
+            error: None,
+        },
+        Err(message) => HostFrame::ServiceResponse {
+            request_id,
+            result: None,
+            error: Some(message),
+        },
+    }
+}
+
 /// Hold one extension service request on the node's ask table (the
 /// ruling: service requests are asks — the response claims by id)
 /// and dispatch its verb. The delivery writes the response line back
@@ -1129,33 +1147,60 @@ fn hold_service(
                     }
                     None => Err("no session context is attached to this call".to_string()),
                 };
-                match outcome {
-                    Ok(ModelPromptOk {
-                        text,
-                        usage:
-                            ServiceUsage {
-                                input_tokens,
-                                output_tokens,
-                                total_tokens,
-                            },
-                    }) => HostFrame::ServiceResponse {
-                        request_id,
-                        result: Some(serde_json::json!({
+                let outcome = outcome.map(
+                    |ModelPromptOk {
+                         text,
+                         usage:
+                             ServiceUsage {
+                                 input_tokens,
+                                 output_tokens,
+                                 total_tokens,
+                             },
+                     }| {
+                        serde_json::json!({
                             "text": text,
                             "usage": {
                                 "input_tokens": input_tokens,
                                 "output_tokens": output_tokens,
                                 "total_tokens": total_tokens,
                             },
-                        })),
-                        error: None,
+                        })
                     },
-                    Err(message) => HostFrame::ServiceResponse {
-                        request_id,
-                        result: None,
-                        error: Some(message),
-                    },
-                }
+                );
+                service_response(request_id, outcome)
+            }
+            ServiceVerb::AuthorizeModifications { paths } => {
+                let expected = paths.len();
+                let outcome = match services {
+                    Some(services) => services.authorize_modifications(&lane.name, paths).await,
+                    None => Err("no session context is attached to this call".to_string()),
+                };
+                let outcome = outcome.and_then(|decisions| {
+                    if decisions.len() == expected {
+                        Ok(decisions)
+                    } else {
+                        Err(format!(
+                            "authorize_modifications returned {} decisions for {expected} paths",
+                            decisions.len()
+                        ))
+                    }
+                });
+                let outcome = outcome.map(|decisions| {
+                    serde_json::json!({
+                        "decisions": decisions.into_iter().map(|decision| match decision {
+                            ModificationDecision::Allow => serde_json::json!({
+                                "decision": "allow",
+                            }),
+                            ModificationDecision::Deny { reason: Some(reason) } => {
+                                serde_json::json!({"decision": "deny", "reason": reason})
+                            }
+                            ModificationDecision::Deny { reason: None } => {
+                                serde_json::json!({"decision": "deny"})
+                            }
+                        }).collect::<Vec<_>>(),
+                    })
+                });
+                service_response(request_id, outcome)
             }
         };
         // The response claims the held entry by id (the ruling: the

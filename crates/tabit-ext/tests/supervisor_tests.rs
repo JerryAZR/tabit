@@ -20,7 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use tabit_engine::tool::services::{HostServices, ModelPromptOk, ModelPromptRequest, ServiceUsage};
+use tabit_engine::tool::services::{
+    HostServices, ModelPromptOk, ModelPromptRequest, ModificationDecision, ServiceUsage,
+};
 use tabit_ext::supervisor::{self, BOOT_TIMEOUT, ExtensionEvent, Status};
 
 /// Generous bound for real-process roundtrips (spawn + handshake on a
@@ -370,11 +372,15 @@ async fn shutdown_reclaims_the_extension_tree() {
     );
 }
 
-/// A scripted host-service capability: records what crossed, answers
-/// asks (or dismisses) and model prompts on cue.
+type AuthorizationCalls = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+
+/// A scripted host-service capability: records what crossed and
+/// answers model prompts and modification authorizations on cue.
 struct FakeServices {
     prompt: Option<Result<String, String>>,
     seen_prompt: Arc<Mutex<Vec<(String, String)>>>,
+    authorization: Option<Result<Vec<ModificationDecision>, String>>,
+    seen_authorization: AuthorizationCalls,
 }
 
 impl HostServices for FakeServices {
@@ -402,6 +408,22 @@ impl HostServices for FakeServices {
                 Some(Err(message)) => Err(message),
                 None => Err("no scripted prompt".to_string()),
             }
+        })
+    }
+
+    fn authorize_modifications(
+        &self,
+        caller: &str,
+        paths: Vec<String>,
+    ) -> BoxFuture<'static, Result<Vec<ModificationDecision>, String>> {
+        let caller = caller.to_string();
+        let answer = self.authorization.clone();
+        let seen = self.seen_authorization.clone();
+        Box::pin(async move {
+            seen.lock()
+                .expect("seen authorization lock")
+                .push((caller, paths));
+            answer.unwrap_or_else(|| Err("no scripted authorization".to_string()))
         })
     }
 }
@@ -556,6 +578,8 @@ async fn a_model_prompt_dispatches_through_the_envelope() {
     let services = FakeServices {
         prompt: Some(Ok("five words exactly right".to_string())),
         seen_prompt: seen_prompt.clone(),
+        authorization: None,
+        seen_authorization: Arc::new(Mutex::new(Vec::new())),
     };
     let result = handle
         .call(
@@ -602,6 +626,120 @@ async fn a_model_prompt_without_services_fails_with_the_verb_error() {
         .expect("the call resolves");
     let error = result.error.expect("the verb errors, not the call");
     assert!(error.contains("no session context"), "{error}");
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn modification_authorization_dispatches_decisions_in_path_order() {
+    let root = test_dir("authorize");
+    install(&root, "authorizer", "tools-authorize");
+    let (supervisor, mut events) = supervisor::launch_root(&root, BOOT_TIMEOUT, test_host());
+    await_status(&mut events, "authorizer", |s| matches!(s, Status::Alive)).await;
+    let handle = supervisor.extension("authorizer").expect("installed");
+    let seen_authorization = Arc::new(Mutex::new(Vec::new()));
+    let paths = vec![
+        "src/lib.rs".to_string(),
+        "README.md".to_string(),
+        "Cargo.toml".to_string(),
+    ];
+    let services = FakeServices {
+        prompt: None,
+        seen_prompt: Arc::new(Mutex::new(Vec::new())),
+        authorization: Some(Ok(vec![
+            ModificationDecision::Allow,
+            ModificationDecision::Deny {
+                reason: Some("protected by policy".to_string()),
+            },
+            ModificationDecision::Deny { reason: None },
+        ])),
+        seen_authorization: seen_authorization.clone(),
+    };
+    let result = handle
+        .call(
+            "authorize",
+            serde_json::json!({"paths": paths.clone()}),
+            Some(Arc::new(services)),
+            run_token(),
+        )
+        .await
+        .expect("the call resolves");
+    assert_eq!(result.error, None);
+    assert_eq!(result.report, "EXT-AUTHORIZED:3");
+    assert_eq!(
+        result.details,
+        Some(serde_json::json!({
+            "decisions": [
+                {"decision": "allow"},
+                {"decision": "deny", "reason": "protected by policy"},
+                {"decision": "deny"},
+            ]
+        }))
+    );
+    {
+        let seen = seen_authorization.lock().expect("seen authorization lock");
+        assert_eq!(seen.as_slice(), &[("authorizer".to_string(), paths)]);
+    }
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn modification_authorization_without_services_is_a_verb_error() {
+    let root = test_dir("authorize-bare");
+    install(&root, "authorizer", "tools-authorize");
+    let (supervisor, mut events) = supervisor::launch_root(&root, BOOT_TIMEOUT, test_host());
+    await_status(&mut events, "authorizer", |s| matches!(s, Status::Alive)).await;
+    let handle = supervisor.extension("authorizer").expect("installed");
+    let result = handle
+        .call(
+            "authorize",
+            serde_json::json!({"paths": ["src/lib.rs"]}),
+            None,
+            run_token(),
+        )
+        .await
+        .expect("the call resolves");
+    let error = result.error.expect("the verb errors, not the call");
+    assert!(error.contains("no session context"), "{error}");
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn modification_authorization_rejects_wrong_length_results() {
+    let root = test_dir("authorize-length");
+    install(&root, "authorizer", "tools-authorize");
+    let (supervisor, mut events) = supervisor::launch_root(&root, BOOT_TIMEOUT, test_host());
+    await_status(&mut events, "authorizer", |s| matches!(s, Status::Alive)).await;
+    let handle = supervisor.extension("authorizer").expect("installed");
+    for decisions in [
+        vec![ModificationDecision::Allow],
+        vec![
+            ModificationDecision::Allow,
+            ModificationDecision::Allow,
+            ModificationDecision::Allow,
+        ],
+    ] {
+        let actual = decisions.len();
+        let services = FakeServices {
+            prompt: None,
+            seen_prompt: Arc::new(Mutex::new(Vec::new())),
+            authorization: Some(Ok(decisions)),
+            seen_authorization: Arc::new(Mutex::new(Vec::new())),
+        };
+        let result = handle
+            .call(
+                "authorize",
+                serde_json::json!({"paths": ["src/lib.rs", "README.md"]}),
+                Some(Arc::new(services)),
+                run_token(),
+            )
+            .await
+            .expect("the call resolves");
+        let error = result.error.expect("a malformed result is a service error");
+        assert!(
+            error.contains(&format!("returned {actual} decisions for 2 paths")),
+            "{error}"
+        );
+    }
     supervisor.shutdown().await;
 }
 

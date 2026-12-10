@@ -109,6 +109,7 @@ impl Session {
             tools: builder.tools,
             max_turns: builder.max_turns,
             run_hooks: builder.run_hooks,
+            write_policy: builder.write_policy,
             conversation: conversation_cell,
             buffer,
             shared_conversation,

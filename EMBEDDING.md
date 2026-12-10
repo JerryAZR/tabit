@@ -109,7 +109,11 @@ ruling). Two ways to make that correct in your app:
 ## Where the lines are
 
 - `tabit-session` is mechanism with no policy — the gate, the
-  toolset, the extension world are `tabit-app`'s opinions.
+  toolset, the extension world are `tabit-app`'s opinions. The
+  composition also injects its write-path resolver into the per-run
+  extension host services, so `authorize_modifications` uses the same
+  built-in policy as direct tools. This is composition wiring, not a
+  second policy hook or an extension-facing customization registry.
 - The rig crates beneath (`tabit-providers`, `tabit-engine`) remain usable
   directly; `tabit_engine`'s `runner_over` is the upgrade path from a
   plain rig agent to a tabit session's durable conversation.

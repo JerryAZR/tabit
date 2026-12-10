@@ -209,6 +209,15 @@ impl HostServices for FakeServices {
             })
         })
     }
+
+    fn authorize_modifications(
+        &self,
+        _caller: &str,
+        _paths: Vec<String>,
+    ) -> BoxFuture<'static, Result<Vec<tabit_engine::tool::services::ModificationDecision>, String>>
+    {
+        Box::pin(async { Err("no scripted modification authorization".to_string()) })
+    }
 }
 
 #[tokio::test]

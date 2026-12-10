@@ -1,8 +1,8 @@
-//! The host-service capability extension envelopes dispatch to
-//! (checklist task 5): verb zero is the ask (the hub's existing
-//! lift), verb one is `model_prompt` — one bare model completion,
-//! capped, complete-only, usage billed to the session's ledger under
-//! the calling extension's name.
+//! The host-service capability extension envelopes dispatch to:
+//! `model_prompt` — one bare, capped completion billed to the session
+//! under the calling extension's name — and `authorize_modifications`
+//! (extension protocol v7) — per-path verdicts from the composition's
+//! existing write-path policy.
 //!
 //! One capability per run, inserted into the tool context beside the
 //! hub capability (hooks and tools see one set); the binary's proxies
@@ -17,7 +17,14 @@
 //! identity (it gets its own cache key, the subagent ruling applied
 //! to extensions: a divergent suffix on the session's route buys
 //! nothing and concentrates misses).
+//!
+//! Modification authorization resolves relative paths against the
+//! session cwd and returns one decision per input in order. Static
+//! allow/deny comes straight from the injected resolver. Until batch
+//! approval UI exists, `ask` resolves to deny with an explicit reason;
+//! no raw ask crosses the service boundary.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt as _;
@@ -25,7 +32,10 @@ use futures::future::BoxFuture;
 use tabit_config::TabitConfig;
 use tabit_engine::agent::{Agent, MultiTurnStreamItem};
 use tabit_engine::streaming::StreamingPrompt as _;
-use tabit_engine::tool::services::{HostServices, ModelPromptOk, ModelPromptRequest, ServiceUsage};
+use tabit_engine::tool::services::{
+    HostServices, ModelPromptOk, ModelPromptRequest, ModificationDecision, ServiceUsage,
+    WritePolicy, WritePolicyResolver,
+};
 use tabit_protocol::ModelSelection;
 use tabit_providers::completion::Usage;
 
@@ -58,6 +68,12 @@ pub struct ExtensionServices {
     /// counts the turns' usage, not the extensions' — recorded as a
     /// v1 gap.
     ledger: Arc<Mutex<UsageLedger>>,
+    /// The composition's write-path policy. `None` is possible only for
+    /// manually assembled embedders; tabit-app always installs either
+    /// its built-in policy or the explicit disabled-gate allow-all.
+    write_policy: Option<Arc<dyn WritePolicyResolver>>,
+    /// The base for relative modification paths, matching direct tools.
+    cwd: PathBuf,
 }
 
 impl ExtensionServices {
@@ -66,12 +82,16 @@ impl ExtensionServices {
         config: Arc<TabitConfig>,
         selection: impl Into<Option<ModelSelection>>,
         ledger: Arc<Mutex<UsageLedger>>,
+        write_policy: Option<Arc<dyn WritePolicyResolver>>,
+        cwd: PathBuf,
     ) -> Self {
         Self {
             model_factory,
             config,
             selection: selection.into(),
             ledger,
+            write_policy,
+            cwd,
         }
     }
 }
@@ -162,6 +182,55 @@ impl HostServices for ExtensionServices {
                     total_tokens: usage.total_tokens,
                 },
             })
+        })
+    }
+
+    fn authorize_modifications(
+        &self,
+        _caller: &str,
+        paths: Vec<String>,
+    ) -> BoxFuture<'static, Result<Vec<ModificationDecision>, String>> {
+        let resolver = self.write_policy.clone();
+        let cwd = self.cwd.clone();
+        Box::pin(async move {
+            if paths.is_empty() {
+                return Ok(Vec::new());
+            }
+            if paths.iter().any(|path| path.is_empty()) {
+                return Err("modification paths must not be empty".to_string());
+            }
+            let Some(resolver) = resolver else {
+                return Err("no write policy resolver is attached to this session".to_string());
+            };
+            Ok(paths
+                .into_iter()
+                .map(|path| {
+                    let path = Path::new(&path);
+                    let resolved = if path.is_absolute() {
+                        path.to_path_buf()
+                    } else {
+                        cwd.join(path)
+                    };
+                    let check = resolver.check_write(&resolved.to_string_lossy());
+                    match check.policy {
+                        WritePolicy::Allow => ModificationDecision::Allow,
+                        WritePolicy::Ask => ModificationDecision::Deny {
+                            reason: Some(match check.reason {
+                                Some(reason) => {
+                                    format!("{reason} (batch approval is not available)")
+                                }
+                                None => {
+                                    "modification requires approval; batch approval is not available"
+                                        .to_string()
+                                }
+                            }),
+                        },
+                        WritePolicy::Deny => {
+                            ModificationDecision::Deny { reason: check.reason }
+                        }
+                    }
+                })
+                .collect())
         })
     }
 }

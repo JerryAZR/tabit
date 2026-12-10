@@ -3,13 +3,19 @@
 //! hub, and the ledger's attribution (the model's row plus the
 //! extension's tally, the session's totals carrying both). The
 //! per-run insertion and the wire roundtrip are the e2e's surface.
+//! `authorize_modifications` covers path resolution, ordered per-path
+//! decisions, missing policy, and the no-batch-UI ask denial here.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tabit_config::TabitConfig;
 use tabit_engine::agent::ModelHandle;
 use tabit_engine::test_utils::{MockCompletionModel, MockStreamEvent};
-use tabit_engine::tool::services::{HostServices as _, ModelPromptRequest};
+use tabit_engine::tool::services::{
+    HostServices as _, ModelPromptRequest, ModificationDecision, WritePolicy, WritePolicyCheck,
+    WritePolicyResolver,
+};
 use tabit_protocol::ModelSelection;
 
 use crate::services::ExtensionServices;
@@ -53,6 +59,32 @@ fn prompt(text: &str) -> ModelPromptRequest {
     }
 }
 
+fn test_cwd() -> PathBuf {
+    PathBuf::from("session-test-cwd")
+}
+
+#[derive(Default)]
+struct StaticWritePolicy {
+    paths: std::sync::Mutex<Vec<PathBuf>>,
+}
+
+impl WritePolicyResolver for StaticWritePolicy {
+    fn check_write(&self, path: &str) -> WritePolicyCheck {
+        tabit_log::lock::lock(&self.paths).push(PathBuf::from(path));
+        match Path::new(path).file_name().and_then(|name| name.to_str()) {
+            Some("allow.txt") => WritePolicyCheck::new(WritePolicy::Allow, None),
+            Some("ask.txt") => {
+                WritePolicyCheck::new(WritePolicy::Ask, Some("approval is required".to_string()))
+            }
+            Some("ask-without-reason.txt") => WritePolicyCheck::new(WritePolicy::Ask, None),
+            Some("deny.txt") => {
+                WritePolicyCheck::new(WritePolicy::Deny, Some("protected by policy".to_string()))
+            }
+            _ => panic!("unexpected modification path: {path}"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_model_prompt_completes_bare_and_bills_the_extension() {
     let ledger = Arc::new(std::sync::Mutex::new(UsageLedger::new()));
@@ -61,6 +93,8 @@ async fn a_model_prompt_completes_bare_and_bills_the_extension() {
         config(),
         ModelSelection::new("mock", "m"),
         ledger.clone(),
+        None,
+        test_cwd(),
     );
 
     let ok = services
@@ -89,6 +123,8 @@ async fn a_model_prompt_without_interaction_still_serves_and_asks_dismiss() {
         config(),
         ModelSelection::new("mock", "m"),
         Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        None,
+        test_cwd(),
     );
     // (The ask half of this capability is gone with the envelope
     // verb — asks ride the grammar now.) The prompt half serves
@@ -105,7 +141,8 @@ async fn a_prompt_without_any_selection_is_a_named_error() {
     // no fallback on the capability — a graceful, named error (never
     // a crash), and nothing is billed.
     let ledger = Arc::new(std::sync::Mutex::new(UsageLedger::new()));
-    let services = ExtensionServices::new(factory(), config(), None, ledger.clone());
+    let services =
+        ExtensionServices::new(factory(), config(), None, ledger.clone(), None, test_cwd());
     let error = services
         .model_prompt("x", prompt("anything"))
         .await
@@ -135,6 +172,8 @@ async fn a_stream_failure_surfaces_as_the_calls_error() {
         config(),
         ModelSelection::new("mock", "m"),
         ledger.clone(),
+        None,
+        test_cwd(),
     );
     let error = services
         .model_prompt("x", prompt("anything"))
@@ -161,6 +200,8 @@ async fn a_completion_without_a_response_is_an_error() {
         config(),
         ModelSelection::new("mock", "m"),
         Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        None,
+        test_cwd(),
     );
     let error = services
         .model_prompt("x", prompt("anything"))
@@ -177,6 +218,8 @@ async fn a_bad_model_reference_errors_without_billing() {
         config(),
         ModelSelection::new("mock", "m"),
         ledger.clone(),
+        None,
+        test_cwd(),
     );
     let mut request = prompt("anything");
     request.model = Some("no-such-model".to_string());
@@ -220,6 +263,8 @@ id = "other"
         two,
         ModelSelection::new("mock", "m"),
         ledger.clone(),
+        None,
+        test_cwd(),
     );
     let mut request = prompt("anything");
     request.model = Some("mock/other".to_string());
@@ -236,4 +281,139 @@ id = "other"
         ("mock", "other"),
         "billed at the override's row, never the fallback"
     );
+}
+
+#[tokio::test]
+async fn modification_authorization_resolves_relative_paths_and_preserves_order() {
+    let cwd = test_cwd();
+    let write_policy = Arc::new(StaticWritePolicy::default());
+    let services = ExtensionServices::new(
+        factory(),
+        config(),
+        ModelSelection::new("mock", "m"),
+        Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        Some(write_policy.clone()),
+        cwd.clone(),
+    );
+
+    let decisions = services
+        .authorize_modifications(
+            "authorizer",
+            vec![
+                "allow.txt".to_string(),
+                "ask.txt".to_string(),
+                "deny.txt".to_string(),
+            ],
+        )
+        .await
+        .expect("the policy resolves every path");
+
+    assert_eq!(
+        decisions,
+        vec![
+            ModificationDecision::Allow,
+            ModificationDecision::Deny {
+                reason: Some("approval is required (batch approval is not available)".to_string()),
+            },
+            ModificationDecision::Deny {
+                reason: Some("protected by policy".to_string()),
+            },
+        ]
+    );
+    assert_eq!(
+        tabit_log::lock::lock(&write_policy.paths).as_slice(),
+        &[
+            cwd.join("allow.txt"),
+            cwd.join("ask.txt"),
+            cwd.join("deny.txt"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn ask_denials_explain_that_batch_approval_is_unavailable() {
+    let services = ExtensionServices::new(
+        factory(),
+        config(),
+        ModelSelection::new("mock", "m"),
+        Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        Some(Arc::new(StaticWritePolicy::default())),
+        test_cwd(),
+    );
+
+    let decisions = services
+        .authorize_modifications(
+            "authorizer",
+            vec!["ask.txt".to_string(), "ask-without-reason.txt".to_string()],
+        )
+        .await
+        .expect("ask policies become explicit denials");
+
+    assert_eq!(
+        decisions,
+        vec![
+            ModificationDecision::Deny {
+                reason: Some("approval is required (batch approval is not available)".to_string()),
+            },
+            ModificationDecision::Deny {
+                reason: Some(
+                    "modification requires approval; batch approval is not available".to_string()
+                ),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn modification_authorization_rejects_an_empty_path() {
+    let services = ExtensionServices::new(
+        factory(),
+        config(),
+        ModelSelection::new("mock", "m"),
+        Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        None,
+        test_cwd(),
+    );
+
+    let error = services
+        .authorize_modifications("authorizer", vec![String::new()])
+        .await
+        .expect_err("an empty path is invalid input, not the session cwd");
+    assert!(error.contains("paths must not be empty"), "{error}");
+}
+
+#[tokio::test]
+async fn modification_authorization_without_a_resolver_rejects_nonempty_paths() {
+    let services = ExtensionServices::new(
+        factory(),
+        config(),
+        ModelSelection::new("mock", "m"),
+        Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        None,
+        test_cwd(),
+    );
+
+    let error = services
+        .authorize_modifications("authorizer", vec!["allow.txt".to_string()])
+        .await
+        .expect_err("a nonempty batch needs a write policy");
+    assert!(error.contains("no write policy resolver"), "{error}");
+}
+
+#[tokio::test]
+async fn modification_authorization_without_a_resolver_allows_an_empty_batch() {
+    let services = ExtensionServices::new(
+        factory(),
+        config(),
+        ModelSelection::new("mock", "m"),
+        Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        None,
+        test_cwd(),
+    );
+
+    let decisions = services
+        .authorize_modifications("authorizer", Vec::new())
+        .await
+        .expect("an empty batch needs no write policy");
+    assert!(decisions.is_empty());
 }
