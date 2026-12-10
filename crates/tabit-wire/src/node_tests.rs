@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tabit_protocol::{EventFrame, SessionCommand, SessionEvent, StreamId, tags, to_wire_line};
+use tabit_protocol::{
+    EventFrame, MessageOrigin, SessionCommand, SessionEvent, StreamId, tags, to_wire_line,
+};
 
 use crate::node::{Channel, Inbound, Locality, Node, parse_shared};
 
@@ -191,6 +193,7 @@ fn stamped_emissions_teach_and_commands_route_by_learning() {
         Inbound::Command(SessionCommand::Message {
             session: "sess-child".to_string(),
             text: "for the child".to_string(),
+            origin: MessageOrigin::Human,
         }),
     );
     parent.intake(
@@ -231,6 +234,7 @@ fn commands_walk_hop_by_hop() {
         Inbound::Command(SessionCommand::Message {
             session: "sess-leaf".to_string(),
             text: "grandchild".to_string(),
+            origin: MessageOrigin::Human,
         }),
     );
 
@@ -379,6 +383,7 @@ fn a_death_sweeps_routes_subscriptions_and_asks() {
         Inbound::Command(SessionCommand::Message {
             session: "sess-child".to_string(),
             text: "to a dead child".to_string(),
+            origin: MessageOrigin::Human,
         }),
     );
     assert!(
@@ -998,6 +1003,7 @@ fn a_lanes_retraction_closes_every_stream_it_taught_exactly_once() {
         Inbound::Command(SessionCommand::Message {
             session: "child-sess".to_string(),
             text: "anyone there".to_string(),
+            origin: MessageOrigin::Human,
         }),
     );
     assert!(
@@ -1958,6 +1964,7 @@ fn a_stream_reheard_on_a_new_channel_reroutes_to_it() {
         Inbound::Command(SessionCommand::Message {
             session: "sess-moved".to_string(),
             text: "follow the move".to_string(),
+            origin: MessageOrigin::Human,
         }),
     );
     assert_eq!(

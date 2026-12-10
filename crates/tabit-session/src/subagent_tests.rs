@@ -5,17 +5,16 @@
 //! in-process substrate, owner ruling 2026-09).
 
 /// Locate a workspace binary (same-package `CARGO_BIN_EXE_*` does not
-/// reach cross-package bins; test exes run from
-/// `<target>/<profile>/deps`, one level below the binaries). The
+/// reach cross-package bins). Search ancestors because Cargo has used
+/// both `deps` and `build/<crate>/out` for test executables. The
 /// sibling of `workspace_bin` in `crates/tabit-core/tests/
 /// subprocess_children.rs` — keep the two in step.
 fn workspace_bin(name: &str) -> std::path::PathBuf {
-    std::env::current_exe()
-        .expect("current exe")
-        .parent()
-        .and_then(|deps| deps.parent())
-        .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|path| path.is_file())
+    let exe = std::env::current_exe().expect("current exe");
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .map(|dir| dir.join(&name))
+        .find(|path| path.is_file())
         .unwrap_or_else(|| panic!("{name} not built — run the workspace suite (scripts/test.sh)"))
 }
 

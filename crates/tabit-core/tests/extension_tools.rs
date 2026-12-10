@@ -26,7 +26,8 @@ use std::time::Duration;
 use httpmock::MockServer;
 use serde_json::json;
 use tabit_protocol::{
-    EventFrame, ServerControlFrame, ServerFrame, SessionCommand, SessionEvent, to_wire_line,
+    EventFrame, MessageOrigin, ServerControlFrame, ServerFrame, SessionCommand, SessionEvent,
+    to_wire_line,
 };
 
 /// The line-read bound: real processes, real pipes — generous for a
@@ -49,19 +50,18 @@ fn test_dir(tag: &str) -> PathBuf {
 
 /// Stage one package: the behavior double under the given name.
 /// Locate a workspace binary: `CARGO_BIN_EXE_*` is same-package
-/// only, but every test exe runs from `<target>/<profile>/deps` —
-/// one level up is where cargo puts the workspace's binaries. The
-/// file is whatever the last build left there: a filtered
-/// `cargo test -p tabit` does NOT rebuild other crates' bins, so
-/// after editing an extension example, build it (or run the full
-/// gate) before driving it from here.
+/// only. Search the test executable's ancestors because Cargo has
+/// placed test exes in both `<target>/<profile>/deps` and
+/// `<target>/<profile>/build/<crate>/out`. The file is whatever the
+/// last build left there: a filtered `cargo test -p tabit` does NOT
+/// rebuild other crates' bins, so after editing an extension example,
+/// build it (or run the full gate) before driving it from here.
 fn workspace_bin(name: &str) -> PathBuf {
-    std::env::current_exe()
-        .expect("current exe")
-        .parent()
-        .and_then(|deps| deps.parent())
-        .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|path| path.is_file())
+    let exe = std::env::current_exe().expect("current exe");
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .map(|dir| dir.join(&name))
+        .find(|path| path.is_file())
         .unwrap_or_else(|| panic!("workspace binary `{name}` not built — run the workspace gate"))
 }
 
@@ -396,6 +396,7 @@ fn a_model_call_runs_an_extension_tool_and_the_result_feeds_back() {
     backend.send(&to_wire_line(&SessionCommand::Message {
         session: session.clone(),
         text: "call the echo tool 7f3a".to_string(),
+        origin: MessageOrigin::Human,
     }));
     loop {
         match backend.next_frame() {
@@ -471,6 +472,7 @@ fn a_manifest_disable_removes_the_core_tool_from_the_models_vocabulary() {
     backend.send(&to_wire_line(&SessionCommand::Message {
         session,
         text: "describe what you can do".to_string(),
+        origin: MessageOrigin::Human,
     }));
     loop {
         match backend.next_frame() {
@@ -535,6 +537,7 @@ fn a_package_on_the_disable_list_mounts_nowhere() {
             backend.send(&to_wire_line(&SessionCommand::Message {
                 session,
                 text: "solo-run-5c11".to_string(),
+                origin: MessageOrigin::Human,
             }));
         }
     }
@@ -804,6 +807,7 @@ fn a_providers_fragment_relays_a_model_call_over_the_native_api() {
     backend.send(&to_wire_line(&SessionCommand::Message {
         session,
         text: "relay-check-6d77".to_string(),
+        origin: MessageOrigin::Human,
     }));
     let mut failure_beat_sent = false;
     loop {
@@ -820,6 +824,7 @@ fn a_providers_fragment_relays_a_model_call_over_the_native_api() {
                     backend.send(&to_wire_line(&SessionCommand::Message {
                         session: session_id.clone(),
                         text: "failure-beat-2c91".to_string(),
+                        origin: MessageOrigin::Human,
                     }));
                 }
                 SessionEvent::RunFailed { message, .. } => {
@@ -886,6 +891,7 @@ fn an_unreachable_upstream_fails_the_run_through_the_relay() {
     backend.send(&to_wire_line(&SessionCommand::Message {
         session,
         text: "any prompt".to_string(),
+        origin: MessageOrigin::Human,
     }));
     loop {
         match backend.next_frame() {
@@ -954,6 +960,7 @@ fn a_model_prompt_round_trips_through_the_session() {
     backend.send(&to_wire_line(&SessionCommand::Message {
         session,
         text: "model-prompt-check-5e21".to_string(),
+        origin: MessageOrigin::Human,
     }));
     loop {
         match backend.next_frame() {
@@ -1033,6 +1040,7 @@ fn the_builtin_gate_asks_on_a_risky_bash_and_a_block_skips() {
     backend.send(&to_wire_line(&SessionCommand::Message {
         session: session.clone(),
         text: "gate-check-9a31".to_string(),
+        origin: MessageOrigin::Human,
     }));
 
     loop {
@@ -1103,6 +1111,7 @@ fn a_disabled_gate_mounts_nowhere() {
     backend.send(&to_wire_line(&SessionCommand::Message {
         session: session.clone(),
         text: "gate-off-check-4c22".to_string(),
+        origin: MessageOrigin::Human,
     }));
 
     loop {

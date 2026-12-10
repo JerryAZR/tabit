@@ -12,7 +12,9 @@
 use crate::events::SessionEvent;
 use serde::{Deserialize, Serialize};
 
-/// The protocol version this build speaks. The child's first line is
+/// The protocol version this build speaks. v28 adds required
+/// [`SessionCommand::Message`] provenance: every message names its
+/// [`MessageOrigin`], with no compatibility default. The child's first line is
 /// its [`ServerControlFrame::Report`] carrying this version, written
 /// at process entry — before config load, the world scan, and the
 /// catalog wait (2026-10: reporting is the first thing launch does,
@@ -65,7 +67,7 @@ use serde::{Deserialize, Serialize};
 /// compaction — the `compact` command and its event family (reshaped
 /// in v15 into the
 /// `compaction_begin`/`compaction_step`/`compaction_end` envelope).
-pub const PROTOCOL_VERSION: u32 = 27;
+pub const PROTOCOL_VERSION: u32 = 28;
 
 /// Which session produced an event. The stamp is the session id
 /// itself (v3: the `"main"` alias is retired — one name per session);
@@ -145,6 +147,20 @@ impl std::fmt::Debug for ApiKey {
     }
 }
 
+/// Who authored a [`SessionCommand::Message`]. This is tabit routing
+/// provenance, not a provider message role: all origins still become
+/// provider `user` messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageOrigin {
+    /// Direct user input from a frontend.
+    Human,
+    /// Delegation or steering from another agent.
+    Agent,
+    /// A system-generated reminder delivered as a message.
+    SystemReminder,
+}
+
 /// A frontend command, fire-and-forget — also the whole of the
 /// client's wire vocabulary (v19: with the handshake gone, a client
 /// line IS a command; commands may flow from the spawner's first
@@ -157,7 +173,7 @@ impl std::fmt::Debug for ApiKey {
 ///
 /// | command               | idle                   | running                              |
 /// |-----------------------|------------------------|--------------------------------------|
-/// | `Message`             | starts a run           | steers (next turn boundary)          |
+/// | `Message`             | strong: starts a run; all-weak: discard | steers (next turn boundary) |
 /// | `Abort`               | no-op                  | aborts; discards queued messages     |
 /// | `InteractionResponse` | no-op (logged)         | routes the answer by id to the asker |
 /// | `Checkout`            | rewinds; replays       | aborts the run; rewinds; replays     |
@@ -171,12 +187,14 @@ impl std::fmt::Debug for ApiKey {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionCommand {
-    /// A user message for a session.
+    /// A message for a session, with explicit author provenance.
     Message {
         /// The target session id.
         session: String,
         /// The message text.
         text: String,
+        /// Who authored the message. Required on every wire command.
+        origin: MessageOrigin,
     },
     /// Stop a session: abort the run in flight and discard any queued
     /// messages.

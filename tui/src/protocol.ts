@@ -1,5 +1,5 @@
 /**
- * The tabit frontend wire vocabulary (FRONTEND.md, protocol v27), mirrored
+ * The tabit frontend wire vocabulary (FRONTEND.md, protocol v28), mirrored
  * from `crates/tabit-protocol` as TypeScript types, plus the lenient parse
  * a hand-rolled client owes the contract: JSON.parse first, switch on
  * known `type`s to a typed union, and hand everything unrecognized back as
@@ -62,18 +62,22 @@
  * `notice_cleared { id }`. The producer owns severity and lifetime:
  * `error` pins until its `notice_cleared` (a condition); `info`/`warn`
  * are transient (the frontend ages them on its own turn clock). The
- * transcript is conversation; notices live in the dock.
+ * transcript is conversation; notices live in the dock. v28: every
+ * `message` carries required author provenance (`human`, `agent`, or
+ * `system_reminder`), with no compatibility default.
  */
 
-export const PROTOCOL_VERSION = 27;
+export const PROTOCOL_VERSION = 28;
 
 // ---------------------------------------------------------------------------
 // Commands (frontend → backend). Fire-and-forget; outcomes arrive as
 // events. Session-scoped commands always name their session.
 // ---------------------------------------------------------------------------
 
+export type MessageOrigin = "human" | "agent" | "system_reminder";
+
 export type SessionCommand =
-	| { type: "message"; session: string; text: string }
+	| { type: "message"; session: string; text: string; origin: MessageOrigin }
 	| { type: "abort"; session: string }
 	| { type: "continue"; session: string }
 	| { type: "new_session" }

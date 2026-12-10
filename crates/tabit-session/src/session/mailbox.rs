@@ -6,8 +6,35 @@ use super::wire::authored_text;
 use crate::lock::lock;
 use crate::notice::{NoticeSink, NoticeSlot};
 use tabit_engine::completion::Message;
-use tabit_protocol::SessionEvent;
+use tabit_protocol::{MessageOrigin, SessionEvent};
 use tokio_util::sync::CancellationToken;
+
+/// Whether a message may open a run at idle. Strength is derived only
+/// from session lineage and provenance; producers never declare it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessageStrength {
+    Strong,
+    Weak,
+}
+
+/// The target session's lineage, attached by its host before commands
+/// go live. Standalone and auxiliary host sessions are Root; only a
+/// subprocess boot child is Child.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SessionLineage {
+    #[default]
+    Root,
+    Child,
+}
+
+/// One atomic idle-admission decision. Strong batches stay in the queue
+/// for the engine's existing opening drain; rejected weak batches come
+/// out for the discard notice.
+pub(super) enum IdleAdmission {
+    Empty,
+    Run,
+    Reject(Vec<QueuedMessage>),
+}
 
 /// A queued user message with its born-early entry id:
 /// minted at accept, announced by `message_queued` when a run is live,
@@ -19,6 +46,7 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct QueuedMessage {
     pub(crate) id: String,
     pub(crate) message: Message,
+    strength: MessageStrength,
 }
 
 impl QueuedMessage {
@@ -35,12 +63,14 @@ impl QueuedMessage {
 /// enters ([`Session::submit`], or an engine drain mid-run), emptied by
 /// [`Session::pump`] — as the next run's initial prompt or, while a run
 /// is in flight, as a steer injected at the next turn boundary. The
-/// mailbox outlives runs, so a message submitted at any instant is never
-/// lost; only the clear sites discard (abort, checkout — each only what
-/// was submitted before it, the before/after rule both share).
+/// mailbox outlives runs, so every submission has a closed ledger: it
+/// drains or is returned by abort, checkout, stop, or the atomic
+/// all-weak idle admission (ENGINE.md).
 #[derive(Clone, Default)]
 pub(crate) struct Mailbox {
     queue: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<QueuedMessage>>>,
+    /// Static session lineage used by the one strength classifier.
+    lineage: SessionLineage,
     /// True while a pump may drain at any instant (a run is live): the
     /// gate for submit-time `message_queued` notices. Idle sends never
     /// queue — they drain immediately, so `user_message` is the
@@ -91,7 +121,7 @@ impl Mailbox {
         self.live.store(false, std::sync::atomic::Ordering::Release);
     }
 
-    pub(crate) fn push(&self, message: Message) {
+    pub(crate) fn push(&self, message: Message, origin: MessageOrigin) {
         // Receive-time expansion (FRONTEND.md's tags), before the id is
         // minted, so the steers, the events, and the log all carry the
         // one expanded message — what the model actually sees is what
@@ -115,6 +145,7 @@ impl Mailbox {
         let queued = QueuedMessage {
             id: crate::ids::new_entry_id(),
             message,
+            strength: classify(self.lineage, origin),
         };
         tracing::debug!("mailbox: message queued");
         // The live snapshot races the pump's own start/end — both orders
@@ -143,6 +174,25 @@ impl Mailbox {
     /// worker's beat).
     pub(crate) fn has_queued(&self) -> bool {
         !lock(&self.queue).is_empty()
+    }
+
+    /// Classify and, for an all-weak batch, drain under the same queue
+    /// lock. A strong batch is left untouched for the engine's opening
+    /// drain. `can_continue` is an independent run trigger, so weak
+    /// messages join it just as they join a strong message.
+    pub(super) fn admit_idle(&self, can_continue: bool) -> IdleAdmission {
+        let mut queue = lock(&self.queue);
+        if queue.is_empty() {
+            return IdleAdmission::Empty;
+        }
+        if can_continue
+            || queue
+                .iter()
+                .any(|queued| queued.strength == MessageStrength::Strong)
+        {
+            return IdleAdmission::Run;
+        }
+        IdleAdmission::Reject(queue.drain(..).collect())
     }
 
     /// Park a continue intent. Also the overflow intercept's retry
@@ -179,13 +229,18 @@ impl Mailbox {
     /// pairs carry the AUTHORED text (part[0], tags intact — the
     /// salvaged draft holds no expansion; re-sending re-expands fresh).
     pub(crate) fn clear_noticing(&self) {
-        let cleared = self.clear();
-        if cleared.is_empty() {
+        self.notice_discarded(self.clear());
+    }
+
+    /// Return one already-drained batch through the session-scoped wire.
+    /// The queue lock is never held while the sink runs.
+    pub(super) fn notice_discarded(&self, discarded: Vec<QueuedMessage>) {
+        if discarded.is_empty() {
             return;
         }
         if let Some(sink) = self.notices.get() {
             sink.emit(SessionEvent::MessagesDiscarded {
-                messages: cleared
+                messages: discarded
                     .into_iter()
                     .map(|queued| tabit_protocol::DiscardedMessage {
                         text: queued.authored(),
@@ -215,6 +270,20 @@ impl Mailbox {
     }
 }
 
+/// The one strength policy. No producer override exists: root input and
+/// parent-agent input may open runs; human/reminder input to a child may
+/// only steer an active one.
+fn classify(lineage: SessionLineage, origin: MessageOrigin) -> MessageStrength {
+    match (lineage, origin) {
+        (SessionLineage::Root, _) | (SessionLineage::Child, MessageOrigin::Agent) => {
+            MessageStrength::Strong
+        }
+        (SessionLineage::Child, MessageOrigin::Human | MessageOrigin::SystemReminder) => {
+            MessageStrength::Weak
+        }
+    }
+}
+
 /// Submit messages to the session's mailbox from anywhere — including
 /// from inside a run's event callback, where the session itself is
 /// borrowed. A cheap clone of the mailbox; see [`Session::submit`] for
@@ -226,9 +295,16 @@ pub struct MailboxHandle {
 }
 
 impl MailboxHandle {
-    /// Queue a user message. Always accepted.
+    /// Queue direct human input. Always accepted at transport; idle
+    /// admission decides whether it opens a run or is returned.
     pub fn submit(&self, text: impl Into<String>) {
-        self.mailbox.push(Message::user(text.into()));
+        self.submit_with_origin(text, MessageOrigin::Human);
+    }
+
+    /// Queue input with explicit provenance for the mailbox's one
+    /// lineage-based strength classifier.
+    pub(crate) fn submit_with_origin(&self, text: impl Into<String>, origin: MessageOrigin) {
+        self.mailbox.push(Message::user(text.into()), origin);
     }
 
     /// Park a continue intent: the worker's next beat starts a run
@@ -297,6 +373,12 @@ impl tabit_engine::SteeringSource for SessionSteers {
 }
 
 impl Session {
+    /// Attach the host-declared lineage before the worker's command
+    /// channel goes live. Standalone sessions start Root by construction.
+    pub(crate) fn set_lineage(&mut self, lineage: SessionLineage) {
+        self.mailbox.lineage = lineage;
+    }
+
     /// The session's mailbox as a clonable handle: submits work while a
     /// run borrows the session (frontends' actor holds one).
     pub(crate) fn mailbox_handle(&self) -> MailboxHandle {
@@ -319,5 +401,78 @@ impl Session {
     /// alongside [`Self::attach_interaction`].
     pub fn attach_mailbox_notices(&self, sink: NoticeSink) {
         self.mailbox.attach_notices(sink);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lineage_and_origin_are_the_only_classification_inputs() {
+        for origin in [
+            MessageOrigin::Human,
+            MessageOrigin::Agent,
+            MessageOrigin::SystemReminder,
+        ] {
+            assert_eq!(
+                classify(SessionLineage::Root, origin),
+                MessageStrength::Strong
+            );
+        }
+        assert_eq!(
+            classify(SessionLineage::Child, MessageOrigin::Agent),
+            MessageStrength::Strong
+        );
+        for origin in [MessageOrigin::Human, MessageOrigin::SystemReminder] {
+            assert_eq!(
+                classify(SessionLineage::Child, origin),
+                MessageStrength::Weak
+            );
+        }
+    }
+
+    #[test]
+    fn idle_rejection_is_atomic_and_a_strong_batch_stays_queued() {
+        let mailbox = Mailbox {
+            lineage: SessionLineage::Child,
+            ..Mailbox::default()
+        };
+        mailbox.push(Message::user("correction"), MessageOrigin::Human);
+        mailbox.push(Message::user("parent follow-up"), MessageOrigin::Agent);
+        assert!(matches!(mailbox.admit_idle(false), IdleAdmission::Run));
+        let queued = lock(&mailbox.queue);
+        let texts: Vec<String> = queued.iter().map(|queued| queued.authored()).collect();
+        assert_eq!(texts, vec!["correction", "parent follow-up"]);
+        drop(queued);
+
+        let rejected = Mailbox {
+            lineage: SessionLineage::Child,
+            ..Mailbox::default()
+        };
+        rejected.push(Message::user("one"), MessageOrigin::Human);
+        rejected.push(Message::user("two"), MessageOrigin::SystemReminder);
+        let IdleAdmission::Reject(discarded) = rejected.admit_idle(false) else {
+            panic!("an all-weak idle batch is rejected");
+        };
+        assert_eq!(discarded.len(), 2);
+        assert!(!rejected.has_queued());
+
+        rejected.push(Message::user("strong now"), MessageOrigin::Agent);
+        assert!(
+            matches!(rejected.admit_idle(false), IdleAdmission::Run),
+            "a strong arrival after rejection belongs to the next check"
+        );
+    }
+
+    #[test]
+    fn an_explicit_continue_admits_weak_input() {
+        let mailbox = Mailbox {
+            lineage: SessionLineage::Child,
+            ..Mailbox::default()
+        };
+        mailbox.push(Message::user("answer this too"), MessageOrigin::Human);
+        assert!(matches!(mailbox.admit_idle(true), IdleAdmission::Run));
+        assert!(mailbox.has_queued());
     }
 }

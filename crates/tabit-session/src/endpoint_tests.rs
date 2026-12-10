@@ -8,7 +8,7 @@ use crate::tests::{Factory, echo_tool, temp_store, text_turn, text_turn_reported
 use serde_json::json;
 use std::time::Duration;
 use tabit_engine::tool::{DynamicTool, ToolOutput};
-use tabit_protocol::{ModelSelection, SessionCommand};
+use tabit_protocol::{DiscardedMessage, MessageOrigin, ModelSelection, SessionCommand};
 
 /// Wiring whose builders refuse (tests that never drive session
 /// lifecycle); the store stays real so the catalog is honest.
@@ -18,6 +18,13 @@ fn plain_wiring(store: &SessionStore) -> SessionHostWiring {
         boot_parent: None,
         boot_parent_call: None,
         store: store.clone(),
+    }
+}
+
+fn child_wiring(store: &SessionStore) -> SessionHostWiring {
+    SessionHostWiring {
+        boot_parent: Some("parent-session".to_string()),
+        ..plain_wiring(store)
     }
 }
 
@@ -639,6 +646,80 @@ async fn a_message_mid_run_steers_instead_of_starting_a_second_run() {
 }
 
 #[tokio::test]
+async fn an_idle_child_returns_all_weak_input_without_opening_a_run() {
+    let store = temp_store("endpoint-child-weak-idle");
+    let session = Factory::new(vec![text_turn("must not run")])
+        .into_builder(store.clone())
+        .create("C:/w")
+        .expect("session");
+    let mut handle = SessionHost::spawn(session, Vec::new(), child_wiring(&store), plain_data());
+    let id = boot_id(&handle);
+
+    handle.message(&id, "do not start this");
+    let frames = drain(&mut handle).await;
+    assert!(user_texts(&frames).is_empty(), "no message entered history");
+    assert!(
+        !frames.iter().any(|frame| terminal(&frame.event)),
+        "weak-only admission emitted no run terminal"
+    );
+    let discarded: Vec<&DiscardedMessage> = frames
+        .iter()
+        .filter_map(|frame| match &frame.event {
+            SessionEvent::MessagesDiscarded { messages } => Some(messages),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(discarded.len(), 1);
+    assert_eq!(discarded[0].text, "do not start this");
+    assert!(
+        frames.iter().all(|frame| {
+            frame.stream.as_ref().is_none_or(|stream| {
+                stream.as_str() == id || matches!(frame.event, SessionEvent::SessionOpened { .. })
+            })
+        }),
+        "the returned draft rides the child session's stream"
+    );
+}
+
+#[tokio::test]
+async fn human_input_steers_an_agent_owned_child_run() {
+    let store = temp_store("endpoint-child-steer");
+    let session = Factory::new(vec![tool_turn("t1", "slow"), text_turn("child done")])
+        .into_builder(store.clone())
+        .dynamic_tool(slow_tool())
+        .create("C:/w")
+        .expect("session");
+    let mut handle = SessionHost::spawn(session, Vec::new(), child_wiring(&store), plain_data());
+    let id = boot_id(&handle);
+    handle.command_link().send(SessionCommand::Message {
+        session: id.clone(),
+        text: "parent task".to_string(),
+        origin: MessageOrigin::Agent,
+    });
+
+    let mut submitted = false;
+    let mut frames = Vec::new();
+    while let Some(frame) = handle.next_event().await {
+        if !submitted && matches!(frame.event, SessionEvent::ToolCall { .. }) {
+            submitted = true;
+            handle.message(&id, "human correction");
+        }
+        if terminal(&frame.event) {
+            handle.close_commands();
+        }
+        frames.push(frame);
+    }
+    assert!(submitted, "the human steer landed during the parent run");
+    assert_eq!(user_texts(&frames), vec!["parent task", "human correction"]);
+    assert_eq!(
+        finished_outputs(&frames),
+        vec!["child done"],
+        "weak input joined the active run instead of starting another"
+    );
+}
+
+#[tokio::test]
 async fn two_rapid_messages_both_land_in_order() {
     let store = temp_store("endpoint-rapid");
     let session = Factory::new(vec![text_turn("a"), text_turn("b")])
@@ -745,6 +826,7 @@ async fn abort_mid_run_discards_the_queue_and_ends_the_run() {
                 link.send(SessionCommand::Message {
                     session: id.clone(),
                     text: "queued behind".to_string(),
+                    origin: MessageOrigin::Human,
                 });
                 link.send(SessionCommand::Abort {
                     session: id.clone(),
@@ -890,6 +972,7 @@ async fn a_link_outlives_the_handle_and_still_submits() {
     link.send(SessionCommand::Message {
         session: id,
         text: "via link".to_string(),
+        origin: MessageOrigin::Human,
     });
     let frames = drain(&mut handle).await;
     assert_eq!(user_texts(&frames), vec!["via link"]);
@@ -1038,6 +1121,7 @@ async fn new_session_runs_a_second_stream_and_both_route_by_id() {
     link.send(SessionCommand::Message {
         session: created.clone(),
         text: "to the new one".to_string(),
+        origin: MessageOrigin::Human,
     });
     let answered = until_event(&mut handle, |event| {
         matches!(event, SessionEvent::RunFinished { .. })
@@ -1055,6 +1139,7 @@ async fn new_session_runs_a_second_stream_and_both_route_by_id() {
     link.send(SessionCommand::Message {
         session: boot.clone(),
         text: "to the boot one".to_string(),
+        origin: MessageOrigin::Human,
     });
     let answered = until_event(&mut handle, |event| {
         matches!(event, SessionEvent::RunFinished { .. })
@@ -1336,6 +1421,7 @@ async fn an_unknown_session_target_is_a_backend_level_session_error() {
     handle.command_link().send(SessionCommand::Message {
         session: "no-such".to_string(),
         text: "lost?".to_string(),
+        origin: MessageOrigin::Human,
     });
     let error = until_event(
         &mut handle,
@@ -1667,6 +1753,7 @@ async fn new_session_is_never_blocked_by_a_running_session() {
     link.send(SessionCommand::Message {
         session: boot.clone(),
         text: "run the slow tool".to_string(),
+        origin: MessageOrigin::Human,
     });
     let _tool_call = until_event(&mut handle, |event| {
         matches!(event, SessionEvent::ToolCall { .. })
@@ -1691,6 +1778,7 @@ async fn new_session_is_never_blocked_by_a_running_session() {
     link.send(SessionCommand::Message {
         session: created.clone(),
         text: "meanwhile".to_string(),
+        origin: MessageOrigin::Human,
     });
     let finished = until_event(&mut handle, |event| {
         matches!(event, SessionEvent::RunFinished { .. })
@@ -1738,6 +1826,7 @@ async fn a_post_abort_message_survives_and_runs() {
     link.send(SessionCommand::Message {
         session: id.clone(),
         text: "run the slow tool".to_string(),
+        origin: MessageOrigin::Human,
     });
     let _tool_call = until_event(&mut handle, |event| {
         matches!(event, SessionEvent::ToolCall { .. })
@@ -1748,6 +1837,7 @@ async fn a_post_abort_message_survives_and_runs() {
     link.send(SessionCommand::Message {
         session: id.clone(),
         text: "queued behind".to_string(),
+        origin: MessageOrigin::Human,
     });
     link.send(SessionCommand::Abort {
         session: id.clone(),
@@ -1774,6 +1864,7 @@ async fn a_post_abort_message_survives_and_runs() {
     link.send(SessionCommand::Message {
         session: id.clone(),
         text: "after the abort".to_string(),
+        origin: MessageOrigin::Human,
     });
     let finished = until_event(&mut handle, |event| {
         matches!(event, SessionEvent::RunFinished { .. })
@@ -1833,6 +1924,7 @@ async fn frontend_death_aborts_every_sessions_run() {
     link.send(SessionCommand::Message {
         session: boot.clone(),
         text: "run one".to_string(),
+        origin: MessageOrigin::Human,
     });
     link.send(SessionCommand::NewSession);
     let created = match until_event(
@@ -1848,6 +1940,7 @@ async fn frontend_death_aborts_every_sessions_run() {
     link.send(SessionCommand::Message {
         session: created.clone(),
         text: "run two".to_string(),
+        origin: MessageOrigin::Human,
     });
     // Both runs provably in flight: one tool call per stream.
     let mut tool_streams = Vec::new();

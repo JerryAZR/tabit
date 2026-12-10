@@ -62,7 +62,9 @@ the end and nowhere else. When a rule changes, change it here first.
 ## Focus laws (owner rulings)
 
 - **Editor submit routes to the focused stream** — `message { session,
-  text }` carries it; steering a focused child costs nothing. **Switching
+  text, origin: "human" }` carries it (v28). Active child runs accept
+  the steer; all-weak input reaching an idle child returns with
+  `messages_discarded` instead of opening a user-owned run. **Switching
   stream focus discards the editor draft** (owner ruling: drafts do not
   travel — text authored for one stream must not be sent to another).
   Region-focus moves (editor ↔ list ↔ transcript) never touch the draft.

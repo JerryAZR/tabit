@@ -117,7 +117,7 @@ export class Backend {
 	}
 
 	message(session: string, text: string): void {
-		this.send({ type: "message", session, text });
+		this.send({ type: "message", session, text, origin: "human" });
 	}
 
 	abort(session: string): void {

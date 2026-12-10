@@ -14,6 +14,7 @@ fn commands_round_trip_with_snake_case_tags() {
         SessionCommand::Message {
             session: "0197".to_string(),
             text: "hello".to_string(),
+            origin: MessageOrigin::Human,
         },
         SessionCommand::Abort {
             session: "0197".to_string(),
@@ -72,10 +73,11 @@ fn commands_round_trip_with_snake_case_tags() {
     assert_eq!(
         serde_json::to_string(&SessionCommand::Message {
             session: "s1".to_string(),
-            text: "hi".to_string()
+            text: "hi".to_string(),
+            origin: MessageOrigin::Human,
         })
         .expect("serialize"),
-        r#"{"type":"message","session":"s1","text":"hi"}"#
+        r#"{"type":"message","session":"s1","text":"hi","origin":"human"}"#
     );
     assert_eq!(
         serde_json::to_string(&SessionCommand::NewSession).expect("serialize"),
@@ -334,16 +336,45 @@ fn sampled_event_variants_survive_the_frame_envelope() {
 }
 
 #[test]
+fn message_origin_is_required_and_uses_snake_case() {
+    for (origin, wire) in [
+        (MessageOrigin::Human, "human"),
+        (MessageOrigin::Agent, "agent"),
+        (MessageOrigin::SystemReminder, "system_reminder"),
+    ] {
+        let line = format!(r#"{{"type":"message","session":"s1","text":"hi","origin":"{wire}"}}"#);
+        let command: SessionCommand = serde_json::from_str(&line).expect("origin parses");
+        assert_eq!(
+            command,
+            SessionCommand::Message {
+                session: "s1".to_string(),
+                text: "hi".to_string(),
+                origin,
+            }
+        );
+        assert_eq!(serde_json::to_string(&command).expect("serialize"), line);
+    }
+
+    assert!(
+        serde_json::from_str::<SessionCommand>(r#"{"type":"message","session":"s1","text":"hi"}"#)
+            .is_err(),
+        "a missing origin must not acquire a compatibility default"
+    );
+}
+
+#[test]
 fn client_lines_are_bare_commands() {
     // v19: the handshake died with the report model — a client line
     // IS a command, from the spawner's very first line onward.
     let command: SessionCommand =
-        serde_json::from_str(r#"{"type":"message","session":"s1","text":"hi"}"#).expect("command");
+        serde_json::from_str(r#"{"type":"message","session":"s1","text":"hi","origin":"human"}"#)
+            .expect("command");
     assert_eq!(
         command,
         SessionCommand::Message {
             session: "s1".to_string(),
-            text: "hi".to_string()
+            text: "hi".to_string(),
+            origin: MessageOrigin::Human,
         }
     );
     let open: SessionCommand =
@@ -499,6 +530,7 @@ fn every_command_tag_agrees_with_the_wire() {
         tag_of(crate::SessionCommand::Message {
             session: "s".to_string(),
             text: String::new(),
+            origin: MessageOrigin::Human,
         }),
         tag_of(crate::SessionCommand::Abort {
             session: "s".to_string(),

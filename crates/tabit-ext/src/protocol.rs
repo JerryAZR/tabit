@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 /// The extension protocol this host speaks. A guest reporting a
 /// different version is killed at the report — the pipe is a
 /// frozen contract, not a negotiated one.
-pub const EXTENSION_PROTOCOL_VERSION: u32 = 5;
+pub const EXTENSION_PROTOCOL_VERSION: u32 = 6;
 
 /// The correlation-kind tags of the dialect's round-trips — the tag
 /// of the response frame that answers each (the correlation-kind

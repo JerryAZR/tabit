@@ -610,7 +610,7 @@ fn zero_config_boots_selection_less_and_the_run_open_failure_teaches() {
     writeln!(
         child.stdin,
         "{}",
-        serde_json::json!({"type": "message", "session": session, "text": "hi"})
+        serde_json::json!({"type": "message", "session": session, "text": "hi", "origin": "human"})
     )
     .expect("write the message");
     let failure = loop {
@@ -691,7 +691,7 @@ fn explicit_model_on_a_known_but_unusable_provider_boots() {
     writeln!(
         child.stdin,
         "{}",
-        serde_json::json!({"type": "message", "session": session, "text": "hi"})
+        serde_json::json!({"type": "message", "session": session, "text": "hi", "origin": "human"})
     )
     .expect("write the message");
     let failure = loop {

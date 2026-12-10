@@ -18,7 +18,7 @@ render a specific tool's `details` cargo, the interaction template
 payloads — lives in **TOOLS.md**, its companion since the shapes grew
 past one doc (2026-09 ruling).
 
-Wire shapes below are the **v27 contract**. v3 was the multi-session
+Wire shapes below are the **v28 contract**. v3 was the multi-session
 host — session-addressed commands, `new_session`/`open_session` on the
 channel, the `"main"` stream alias retired (the stream stamp is the
 session id). v4 made backend-level frames **unstamped** (§6) and
@@ -88,7 +88,9 @@ v26 surfaces the catalog channel: a transient
 plus cache version ride `providers_available`'s new `catalog` block.
 v27 replaced the `error` event with `notice { id, level, text }` and
 `notice_cleared { id }`: producers own severity and condition lifetime,
-while frontends own presentation and transient aging (§6). Each version
+while frontends own presentation and transient aging (§6). v28 adds
+required message provenance and weak human/reminder input to subagent
+children (§4/§5). Each version
 landed as one protocol-version bump with no compatibility period;
 always check the report's `protocol_version`. (`tabit-core --list`
 prints a human table — there is no JSON listing edge.)
@@ -112,7 +114,7 @@ you read and write on the child's stdio (one frame per line; the
    `--max-turns <n>`, `--ephemeral` (in memory, nothing persists).
    You own the lifecycle: you picked the binary, you kill it.
 2. **Read the first line — the report.**
-   `{"type":"report","protocol_version":27}`. Protocol facts only.
+   `{"type":"report","protocol_version":28}`. Protocol facts only.
    **You are the version check**: a version you do not speak is
    yours to kill and clean up (§3). After the report there is no
    handshake state — your commands may flow from your first line
@@ -129,7 +131,7 @@ you read and write on the child's stdio (one frame per line; the
    resumed boot leading
    the replay bracket (`replay_begin` … `replay_end`).
 4. **Send your first message.**
-   `{"type":"message","session":"<the id>","text":"hello"}`. Idle,
+   `{"type":"message","session":"<the id>","text":"hello","origin":"human"}`. Idle,
    it starts a run (acknowledged in milliseconds by `user_message`);
    mid-run, it steers at the next turn boundary (acknowledged by
    `message_queued`). Everything the run does arrives as stamped
@@ -232,7 +234,7 @@ arrive as events. Input tolerance: blank lines are skipped, a trailing
 size limit** — tool output can be large; buffer accordingly.
 
 ```
-← {"type":"report","protocol_version":27}
+← {"type":"report","protocol_version":28}
 ← {"type":"session_opened","stream":"019…","id":"019…","path":"…","cwd":"…","resumed":true}
 ← {"type":"sessions_available","sessions":[
      {"id":"019…","created_at":"2026-08-22T…","entry_count":14,"path":"…","cwd":"…"}, … ]}
@@ -240,7 +242,7 @@ size limit** — tool output can be large; buffer accordingly.
 ← {"type":"replay_begin","stream":"019…","total":14}
 ← … the transcript as finalized events …
 ← {"type":"replay_end","stream":"019…"}
-→ {"type":"message","session":"019…","text":"who are you?"}
+→ {"type":"message","session":"019…","text":"who are you?","origin":"human"}
 ← {"type":"user_message","stream":"019…","entry_id":"019…","text":"who are you?"}
 ← {"type":"turn_started","stream":"019…","id":"019…","started_at_ms":1763312345678}
 ← {"type":"text_delta","stream":"019…","turn_id":"019…","text":"I'm "}
@@ -410,12 +412,23 @@ genuinely cannot serve.
    turn boundary (`user_message`). Never lost — the only exits from
    pending are draining and discard. **A run failure does not clear
    pending**: after `run_failed` the mailbox keeps draining; a queued
-   message starts the next run.
+   strong message starts the next run.
+- **Provenance determines idle strength (v28).** Every `message` carries
+   `origin: "human" | "agent" | "system_reminder"`; this is tabit
+   metadata, not the provider role (all remain provider `user` messages).
+   Root-session input and agent input to a child are **strong**. Human or
+   system-reminder input to a child is **weak**. Active runs drain both.
+   At idle, any strong message opens one run with the whole queued
+   sequence; an all-weak batch is returned with `messages_discarded`
+   and opens no run. Thus a weak correction followed by a strong message
+   is included ahead of it, while a weak message alone after the final
+   turn is handed back rather than starting a surprise run.
 - **abort** preempts the run at the next await and discards what was
    queued **at abort time** — the `messages_discarded` notice is
    immediate, emitted at the abort site **ahead of the run's
    `run_aborted` terminal**. Messages arriving *after* the abort are
-   not killed by it — they queue normally and start the next run.
+   not killed by it — they queue normally; strong input starts the next
+   run and all-weak child input is returned at idle admission.
 - The session is an **append-only tree** of entries. You render the
    **active chain**; `checkout` moves the leaf to any entry in the
    tree — including one on an abandoned branch — and the next append
@@ -442,13 +455,15 @@ subagent view and steering it is normal usage; the `message_queued`
 ack arrives on the child's own stream); `abort` stops that child's
 subtree without killing the parent's run. Deep trees route hop by
 hop through learned tables; the address is any id you saw stamped on
-a frame.
+a frame. Intermediate nodes do not classify messages: the target
+session's mailbox applies the origin + parent-lineage rule exactly once
+(§4), so deep routing does not change strength.
 
 | command | when | effect |
 |---|---|---|
-| `message { session, text }` | any time | idle: starts a run — acknowledged directly by `user_message` (milliseconds; no queued event — nothing waits); running: steers at the next turn boundary, acknowledged by `message_queued { id, text }`. |
+| `message { session, text, origin }` | any time | `origin` is required: `human`, `agent`, or `system_reminder`. Running: steers at the next turn boundary, acknowledged by `message_queued { id, text }`. Idle: strong input starts a run (direct `user_message` acknowledgment); an all-weak batch is returned with `messages_discarded` and starts none (§4). Frontends use `human` for user input; parent delegation uses `agent`. |
 | `continue { session }` | any time | parks the intent to start a run over the session's existing conversation with **no new message** — the go-ahead after a terminal you want retried (the repaired-overflow retry parks this same intent, §6). Served at the session's next beat — a run in flight finishes first. A no-op on an empty conversation. |
-| `abort { session }` | any time | running: preempts (`run_aborted`); discards messages queued at abort time (`messages_discarded`, omitted when none) **and any pending checkout** (§7 — no `checked_out` follows it; reset pending-rewind UI here). **Subtree stop (v6):** aborting a session stops its in-flight subagent descendants (every descendant's terminal flushes on its own stream; instances are never destroyed) — the cascade rides the run token each tool already holds, and aborting a child by id stops that child's subtree and leaves the parent's run alive. Children with no active tool call (the future background mode) survive aborts. Post-abort messages queue normally and start the next run. Idle: no run to cancel — but anything queued is still discarded (`messages_discarded`, omitted when none). |
+| `abort { session }` | any time | running: preempts (`run_aborted`); discards messages queued at abort time (`messages_discarded`, omitted when none) **and any pending checkout** (§7 — no `checked_out` follows it; reset pending-rewind UI here). **Subtree stop (v6):** aborting a session stops its in-flight subagent descendants (every descendant's terminal flushes on its own stream; instances are never destroyed) — the cascade rides the run token each tool already holds, and aborting a child by id stops that child's subtree and leaves the parent's run alive. Children with no active tool call (the future background mode) survive aborts. Post-abort messages queue normally; strong input starts the next run and all-weak child input is returned at idle admission. Idle: no run to cancel — but anything queued is still discarded (`messages_discarded`, omitted when none). |
 | `new_session` | any time | creates a fresh session (same config, tools, and `--model`/`--max-turns` as the boot); its `session_opened` follows — stamped with the new session's own stream, `resumed: false` (v10: one announcement shape for every path). Nothing replays (it is empty). Never waits on any session — lifecycle writes no session's file. |
 | `open_session { id }` | any time | loads the session if needed and streams a replay pass stamped with the id — the pass is the acknowledgment. Idempotent: an open session re-replays. Unknown id or unreadable file → unstamped, backend-level `notice { id: "session.command", level: "warn" }`. Creating, loading, and switching never wait on the session you are leaving; the one wait is the opened session's **own** in-flight run — its pass arrives at that run's terminal (its live streaming renders immediately; only committed history waits). |
 | `checkout { session, entry_id }` | any time | moves that session's chain to the entry (any entry in the file— an off-chain target is a branch switch); see §7. A target inside an open tool roundtrip (the assistant's tool-call entry, or a mid-batch result) is not a representable chain-end: it **resolves forward** to the first closed position — the batch's last tool result — and `checked_out` reports the landing, which may differ from the ask (2026-09; was: a loud refusal). **On receipt:** the target is verified (unknown entry → immediate `notice { id: "checkout", level: "warn" }`, nothing else happens) and the still-pending messages are discarded (`messages_discarded`, handed back as drafts). The rewind itself: a run in flight is aborted first (`run_aborted` — the user rewinding has declared its continuation obsolete), then the rewind applies at the session's pause point; idle → applies immediately. |
@@ -521,7 +536,7 @@ at the door, before anything is stored or sent (long edge ≤ 1568px,
 ≤ 5 MB post-encode), so the log and the request hold exactly what the
 model saw.
 
-**The wire stays text.** `message { session, text }` carries the tags
+**The wire stays text.** `message { session, text, origin }` carries the tags
 as plain text; image bytes never cross the wire. The `user_message`
 event's `text` is the authored message (the tags in place); its
 `expanded` is the model-visible fold — the authored text, then each
@@ -978,6 +993,15 @@ Every `PROTOCOL_VERSION` bump or frontend-observable change (wire
 or behavior) gets an entry here in the same commit. (History before
 v19 rode the deleted GUI's CHANGELOG.md — git history holds it.)
 
+- **v28 (2026-11)** — message provenance and weak child input (§4/§5):
+  `message` gains required `origin` (`human` / `agent` /
+  `system_reminder`). Root input and parent-agent input to children stay
+  strong; human and system-reminder input to children is weak. Active
+  runs drain both. At idle, only strong input opens a run; an all-weak
+  batch returns through `messages_discarded`. This keeps user steering
+  of ongoing subagent runs while preventing independent user-owned child
+  runs and their pool/result-correlation ambiguity. Provenance is not
+  persisted by this version and does not alter the provider role.
 - **v27 (2026-11)** — the notice model (§6): `error { kind, message,
   pending? }` retires for `notice { id, level, text }` +
   `notice_cleared { id }`. The producer owns severity and lifetime:

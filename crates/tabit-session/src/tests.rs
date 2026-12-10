@@ -12,7 +12,7 @@ use tabit_config::TabitConfig;
 use tabit_engine::agent::ModelHandle;
 use tabit_engine::test_utils::{MockCompletionModel, MockStreamEvent};
 use tabit_engine::tool::DynamicTool;
-use tabit_protocol::{ModelSelection, SessionEvent};
+use tabit_protocol::{MessageOrigin, ModelSelection, SessionEvent};
 use tabit_providers::OneOrMany;
 use tabit_providers::completion::{Message, Usage};
 use tabit_providers::message::{AssistantContent, Text, UserContent};
@@ -1734,6 +1734,74 @@ async fn a_message_landing_after_the_last_drain_runs_as_the_next_prompt() -> Res
         })
         .collect();
     assert_eq!(late.len(), 1, "the late message was recorded once");
+    std::fs::remove_dir_all(store.dir()).ok();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_weak_message_after_a_childs_last_drain_is_returned_without_a_run()
+-> Result<(), SessionError> {
+    let store = temp_store("mailbox-child-weak-tail");
+    let factory = Factory::new(vec![text_turn("parent answer"), text_turn("must not run")]);
+    let mut session = factory.into_builder(store.clone()).create("C:/w")?;
+    session.set_lineage(crate::session::SessionLineage::Child);
+    let mailbox = session.mailbox_handle();
+    mailbox.submit_with_origin("parent task", MessageOrigin::Agent);
+    let mut finished = 0;
+    session
+        .pump(&mut |event| {
+            if matches!(event, SessionEvent::RunFinished { .. }) {
+                finished += 1;
+                if finished == 1 {
+                    mailbox.submit_with_origin("late correction", MessageOrigin::Human);
+                }
+            }
+        })
+        .await;
+    assert_eq!(finished, 1, "the weak tail opened no second run");
+    assert!(
+        !file_nodes(file_path(&session)).iter().any(|entry| {
+            matches!(&entry.kind, EntryKind::UserMessage { message }
+                if message.user_text().as_deref() == Some("late correction"))
+        }),
+        "the returned weak message never entered durable history"
+    );
+    std::fs::remove_dir_all(store.dir()).ok();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_strong_tail_flushes_the_earlier_weak_message_in_order() -> Result<(), SessionError> {
+    let store = temp_store("mailbox-child-strong-tail");
+    let factory = Factory::new(vec![
+        text_turn("parent answer"),
+        text_turn("follow-up answer"),
+    ]);
+    let mut session = factory.into_builder(store.clone()).create("C:/w")?;
+    session.set_lineage(crate::session::SessionLineage::Child);
+    let mailbox = session.mailbox_handle();
+    mailbox.submit_with_origin("parent task", MessageOrigin::Agent);
+    let mut finished = 0;
+    let mut users = Vec::new();
+    session
+        .pump(&mut |event| match event {
+            SessionEvent::UserMessage { text, .. } => users.push(text),
+            SessionEvent::RunFinished { .. } => {
+                finished += 1;
+                if finished == 1 {
+                    mailbox.submit_with_origin("late correction", MessageOrigin::Human);
+                    mailbox.submit_with_origin("parent follow-up", MessageOrigin::Agent);
+                }
+            }
+            _ => {}
+        })
+        .await;
+    assert_eq!(finished, 2, "the strong tail opened exactly one next run");
+    assert_eq!(
+        users,
+        vec!["parent task", "late correction", "parent follow-up"],
+        "the next run drains the whole sequence in order"
+    );
     std::fs::remove_dir_all(store.dir()).ok();
     Ok(())
 }

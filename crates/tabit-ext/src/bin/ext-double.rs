@@ -99,7 +99,7 @@ fn main() {
         // lane — never crash.
         "svc-dupe" => {
             emit(json!({
-                "type": "report", "protocol_version": 5,
+                "type": "report", "protocol_version": 6,
                 "tools": [], "hooks": [], "watch": [],
             }));
             // Both frames in ONE write syscall: the violation exists
@@ -135,7 +135,7 @@ fn main() {
         }
         _ => {
             emit(json!({
-                "type": "report", "protocol_version": 5,
+                "type": "report", "protocol_version": 6,
                 "tools": [], "hooks": [], "watch": [],
             }));
             if behavior == "die-post-ack" {
@@ -166,13 +166,13 @@ fn main() {
 /// prepared core takes them (routing by table, lifecycle by parking).
 fn serve_grammar() {
     emit(json!({
-        "type": "report", "protocol_version": 5,
+        "type": "report", "protocol_version": 6,
         "tools": [], "hooks": [],
         "watch": ["session_opened", "interaction_settled"],
     }));
     emit(json!({
         "type": "message", "session": "boot-session",
-        "text": "steered by the extension",
+        "text": "steered by the extension", "origin": "human",
     }));
     emit(json!({
         "type": "interaction_request", "id": "g-1",
@@ -212,7 +212,7 @@ fn serve_grammar() {
 /// pipe is one lane, and this double keeps it honest.
 fn serve_tools(tools: Value) {
     emit(json!({
-        "type": "report", "protocol_version": 5,
+        "type": "report", "protocol_version": 6,
         "tools": tools, "hooks": [], "watch": [],
     }));
     let behavior = std::env::args().nth(1).unwrap_or_default();
@@ -351,7 +351,7 @@ fn serve_tools(tools: Value) {
 /// sequentially. The behavior picks the decision path.
 fn serve_hooks(behavior: &str) {
     emit(json!({
-        "type": "report", "protocol_version": 5,
+        "type": "report", "protocol_version": 6,
         "tools": [], "hooks": [{"event": "tool_call"}], "watch": [],
     }));
     loop {

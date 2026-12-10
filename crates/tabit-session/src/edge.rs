@@ -513,7 +513,7 @@ id = "m"
 
     /// A `message` wire line for `session`.
     fn message_line(session: &str, text: &str) -> String {
-        format!(r#"{{"type":"message","session":"{session}","text":"{text}"}}"#)
+        format!(r#"{{"type":"message","session":"{session}","text":"{text}","origin":"human"}}"#)
     }
 
     #[tokio::test]

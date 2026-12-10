@@ -44,8 +44,9 @@ pub enum SessionEvent {
     },
     /// A message was accepted while a run is live: it steers at the next
     /// turn boundary. The submit-time acknowledgment for messages that
-    /// wait — idle sends never queue (they drain immediately, so
-    /// `user_message` milliseconds later is the acknowledgment). The `id`
+    /// wait — a strong idle send drains immediately (`user_message` is
+    /// its acknowledgment); an all-weak idle batch instead resolves to
+    /// `messages_discarded` (v28). The `id`
     /// is the message's eventual entry id; the pending display drops
     /// exactly when a `user_message` or `messages_discarded` carrying it
     /// arrives.
@@ -58,7 +59,8 @@ pub enum SessionEvent {
         /// typed, so a salvaged draft re-sent re-expands fresh.
         text: String,
     },
-    /// Queued messages were discarded (a mailbox clear: abort, checkout). The pairs hand back what the user authored —
+    /// Queued messages were discarded (abort, checkout, stop, or all-weak
+    /// idle admission). The pairs hand back what the user authored —
     /// the first part, tags intact, never the expansion — ids included,
     /// so pending displays resolve by id; the messages were never part
     /// of the conversation and are not persisted.

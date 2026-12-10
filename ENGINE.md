@@ -31,6 +31,7 @@ stateDiagram-v2
     Idle --> Idle : checkout — the chain rewinds to entry_id;<br/>what was queued before the checkout is discarded<br/>(messages_discarded), then checked_out +<br/>a full replay pass
     Idle --> Idle : compaction — the idle door at the beat<br/>(A ∨ B) or a parked compact command runs<br/>the box; abort is the usual discard plus<br/>terminating the stream; a cancelled or<br/>failed pass persists nothing
     Running --> Idle : checkout aborts the run mid-flight<br/>and executes at the beat — the pause point —<br/>before the next work signal
+    Idle --> Idle : all-weak admission — drain and return the batch<br/>with messages_discarded; no run opens
 ```
 
 **The opening batch is not pre-joined.** The old Draining step (join
@@ -95,12 +96,12 @@ built, never reaching a run.
   `Aborted` and clears the queue.
 
 **Outer-layer responsibilities:** queue custody (the always-queue
-invariant — every message yields exactly one user event or steers the
-run in flight; the only discards are the clear sites, abort and
-checkout, each discarding only what was submitted before it), the
-work-signal and entry-guard, terminal-event emission, preemption,
-pause-point operations (checkout). Implemented by the tabit-session
-actor (`pump`/`run_one` + the mailbox and cancel token).
+invariant — every message yields exactly one user event, a steering
+drain, or a discard notice; the clear sites are abort, checkout, and
+the all-weak idle admission below), the work-signal and entry-guard,
+terminal-event emission, preemption, pause-point operations
+(checkout). Implemented by the tabit-session actor (`pump`/`run_one`
++ the mailbox and cancel token).
 
 **Pause-point operations (checkout, ruled 2026-08 stage 2).** Some
 commands rewrite the conversation itself, so they cannot run inside a
@@ -499,9 +500,10 @@ Recorded where the code had to pick; revisit on review:
   `Completion`-shaped error, so consumers keep matching the
   provider's own error type. (The retries-exhausted exit is the one
   exception: it yields the generic streak error.)
-- **A steer arriving during the final turn** exits the run (`Done`) —
-  the steer opens the next run at the work signal (ruled 2026-08: one
-  less thing to check, identical behavior).
+- **A strong message arriving during the final turn** exits the run
+  (`Done`) and opens the next run at the work signal. A weak message
+  alone is returned by idle admission instead; a strong message in the
+  same queued sequence opens one run containing the whole sequence.
 - **Empty finals fold nothing and record nothing** — one decision
   site (the loop).
 - **Usage facts ride the commits** (the 2026-08 deferral closed by the
@@ -515,6 +517,46 @@ Recorded where the code had to pick; revisit on review:
   telescopes over it). Zeros remain only where nothing was measured
   (seeded histories); discard billing (flags 25/27) is the
   still-open residue.
+
+## Message strength and idle admission (ruled 2026-11)
+
+The provider sees only the ordinary `user` role. Tabit's separate
+**origin** provenance (`human`, `agent`, or `system_reminder`) and the
+target session's lineage classify each message exactly once, at mailbox
+enqueue:
+
+| session | origin | strength |
+|---|---|---|
+| root (no parent) | any | strong |
+| child | agent | strong |
+| child | human / system reminder | weak |
+
+There is no producer-declared strength and no override. Under the
+current routing model, an agent-originated message reaching a child is
+from its parent; routing nodes never classify, so a
+parent-child-grandchild chain applies the rule only at the final
+mailbox. Provenance persistence for rendering is a separate log-format
+decision; strength itself is runtime admission metadata.
+
+Strength differs ONLY at idle admission. An active run's CONVERGE drains
+weak and strong messages together, in order, and folds both as ordinary
+user entries. Before each idle `run_one`, `pump` asks the mailbox for an
+admission result under the queue lock:
+
+- any strong message → **Run**, leaving the whole queue intact for the
+  engine's existing opening drain;
+- all weak → **Reject**, draining exactly that inspected batch;
+- empty → **Empty**.
+
+The pump calls `run_one` only for Run. Reject emits
+`messages_discarded` with the drained batch's ids and authored text,
+then repeats admission; Empty exits the pump. New arrivals after the
+lock releases belong to the next check — a strong message arriving
+after an all-weak rejection starts its own later run, while a strong
+message already present preserves all earlier weak messages for the
+same run. An explicit `continue` over a nonempty conversation is also a
+run trigger, so queued weak input joins it as today. There is no second
+opening-input buffer and no unsent-history state.
 
 ## The tool phase (loop-side subsystem, ruled 2026-08)
 
@@ -698,4 +740,5 @@ pending queue is **discarded with notice** (`messages_discarded`),
 never drained — the discard is what makes a stop final: the mailbox
 keeps serving after a run failure, so a stopped run with a live queue
 would otherwise bounce straight into a new run, defeating the stop.
-Stops join abort as the only queue-discard sites.
+Stops join abort, checkout, and all-weak idle admission as the
+queue-discard sites.

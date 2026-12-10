@@ -257,7 +257,9 @@ impl Worker {
     #[allow(clippy::unreachable)]
     fn deliver(&self, command: SessionCommand) {
         match command {
-            SessionCommand::Message { text, .. } => self.mailbox.submit(text),
+            SessionCommand::Message { text, origin, .. } => {
+                self.mailbox.submit_with_origin(text, origin);
+            }
             SessionCommand::Abort { .. } => self.abort(),
             SessionCommand::Continue { .. } => self.mailbox.continue_run(),
             SessionCommand::Checkout { entry_id, .. } => {
@@ -729,8 +731,18 @@ impl SessionHostMount {
         // the boot session lives (the worker itself emits nothing at
         // spawn — it waits).
         let boot_skills = boot.skills_available();
-        let (boot_worker, boot_channel, boot_join) =
-            spawn_worker(boot, &node, worker_shutdown.clone(), closing_stats.clone());
+        let boot_lineage = if wiring.boot_parent.is_some() {
+            crate::session::SessionLineage::Child
+        } else {
+            crate::session::SessionLineage::Root
+        };
+        let (boot_worker, boot_channel, boot_join) = spawn_worker(
+            boot,
+            &node,
+            worker_shutdown.clone(),
+            closing_stats.clone(),
+            boot_lineage,
+        );
         lock(&workers).insert(boot_id.clone(), boot_worker.clone());
         lock(&joins).push(boot_join);
         let boot_sink = NoticeSink::new(&node, &boot_channel, boot_stream.clone());
@@ -868,6 +880,7 @@ impl SessionHost {
         self.command_link().send(SessionCommand::Message {
             session: session.to_string(),
             text: text.into(),
+            origin: tabit_protocol::MessageOrigin::Human,
         });
     }
 
@@ -1352,6 +1365,7 @@ impl Lifecycle {
             &self.node,
             self.worker_shutdown.clone(),
             self.stats.clone(),
+            crate::session::SessionLineage::Root,
         );
         // One announcement shape for every path (v10): the stamped
         // `session_opened` carries `resumed: false` for a fresh
@@ -1416,6 +1430,7 @@ impl Lifecycle {
             &self.node,
             self.worker_shutdown.clone(),
             self.stats.clone(),
+            crate::session::SessionLineage::Root,
         );
         let opened = NoticeSink::new(&self.node, &channel, stream);
         announce_session(
@@ -1524,7 +1539,9 @@ fn spawn_worker(
     node: &Arc<Node>,
     shutdown: CancellationToken,
     stats: Arc<Mutex<HashMap<String, SessionStats>>>,
+    lineage: crate::session::SessionLineage,
 ) -> (Arc<Worker>, Channel, JoinHandle<()>) {
+    session.set_lineage(lineage);
     let id = session.id().to_string();
     let stream = StreamId::new(id.clone());
     let mailbox = session.mailbox_handle();

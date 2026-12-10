@@ -706,6 +706,16 @@ stdin.on("line", line => {
 	}
 	switch (frame.type) {
 		case "message": {
+			// v28: the target mailbox classifies once. The mock has one
+			// child stream; human/reminder input to it is weak at idle.
+			const weak = frame.session === CHILD && frame.origin !== "agent";
+			if (!running && weak) {
+				emitEvent(String(frame.session), {
+					type: "messages_discarded",
+					messages: [{ id: nextId("entry-"), text: String(frame.text) }],
+				});
+				return;
+			}
 			hasHistory = true;
 			if (running) {
 				const id = nextId("entry-");

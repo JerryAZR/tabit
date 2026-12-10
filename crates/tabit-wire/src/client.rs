@@ -48,8 +48,8 @@ use std::sync::{Arc, Mutex};
 
 use tabit_log::lock::lock;
 use tabit_protocol::{
-    EventFrame, ModelSelection, PROTOCOL_VERSION, ServerControlFrame, ServerFrame, SessionCommand,
-    SessionEvent, StreamId,
+    EventFrame, MessageOrigin, ModelSelection, PROTOCOL_VERSION, ServerControlFrame, ServerFrame,
+    SessionCommand, SessionEvent, StreamId,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_util::sync::CancellationToken;
@@ -609,13 +609,14 @@ impl ChildHandle {
         self.settle(token).await
     }
 
-    /// Submit the child's task (one user message) — the first half of
-    /// [`Self::settle`]'s recipe, split so a driver can steer between
-    /// them.
+    /// Submit the child's task (one parent-agent message) — the first
+    /// half of [`Self::settle`]'s recipe, split so a driver can steer
+    /// between them.
     pub fn prompt(&self, task: String) {
         self.send_line(tabit_protocol::to_wire_line(&SessionCommand::Message {
             session: self.id.clone(),
             text: task,
+            origin: MessageOrigin::Agent,
         }));
     }
 

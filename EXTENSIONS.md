@@ -85,7 +85,7 @@ provider relay), `child-ext` (owned subagent children).
 six laws:
 
 1. **You speak first.** Your very first stdout line is the report:
-   `{"type":"report","protocol_version":5,"tools":[…],"hooks":[…],
+   `{"type":"report","protocol_version":6,"tools":[…],"hooks":[…],
    "watch":[…]}` — `tools` carry `name`/`description`/`schema`
    (JSON Schema), `hooks` name declared hook points, `watch` names
    watched event tags. What you report is what you serve.
@@ -319,7 +319,8 @@ The four directions, one sentence each:
   its answer: the answer IS its settle, and lingering would only
   leak. Unknown ids are the race's tolerated drop.
 
-Report-model contract (extension protocol **v5**): the guest speaks
+Report-model contract (extension protocol **v6**; v6 follows frontend
+protocol v28's required `message.origin` provenance field): the guest speaks
 first — its `report` (protocol version, tool/hook/watch
 declarations) is its first line on the pipe. The host version-checks
 it and kills a mismatched guest within the boot bound — the check
@@ -787,8 +788,9 @@ Implications:
   a stream, a turn, or a batch. For immediate preemption an extension
   holds the abort leaf — that remains the stop-now surface.
 - Everything pending at the decision point comes back as
-  `messages_discarded` drafts; what arrives after the decision starts
-  the next run. The verb choice is the machine's, not the
+  `messages_discarded` drafts; strong input arriving after the decision
+  starts the next run, while all-weak child input returns at idle
+  admission (FRONTEND.md §4). The verb choice is the machine's, not the
   extension's.
 
 ## The permission gate IS an extension package (2026-08 ruling,

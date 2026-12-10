@@ -138,8 +138,13 @@ describe("protocol: parseServerFrame", () => {
 
 describe("protocol: toWireLine", () => {
 	test("session commands carry their session field", () => {
-		const line = toWireLine({ type: "message", session: "s1", text: "hello" });
-		assert.deepStrictEqual(JSON.parse(line), { type: "message", session: "s1", text: "hello" });
+		const line = toWireLine({ type: "message", session: "s1", text: "hello", origin: "human" });
+		assert.deepStrictEqual(JSON.parse(line), {
+			type: "message",
+			session: "s1",
+			text: "hello",
+			origin: "human",
+		});
 	});
 
 	test("login/logout are backend-level commands (v21) — no session field", () => {
@@ -158,6 +163,6 @@ describe("protocol: toWireLine", () => {
 		// The report-model version check kills mismatches; a silent bump here
 		// would strand every copy of this frontend against a backend it can't
 		// talk to.
-		assert.strictEqual(PROTOCOL_VERSION, 27);
+		assert.strictEqual(PROTOCOL_VERSION, 28);
 	});
 });

@@ -6,9 +6,9 @@
 //! ([`Session::submit`]) — and are drained by [`Session::pump`]: as the
 //! next run's initial prompt, or — while a run is in flight — as a steer
 //! injected at the next turn boundary. Because the mailbox outlives runs,
-//! a message submitted at any instant is never lost; only the clear
-//! sites discard queued messages (abort, checkout — each only what was
-//! submitted before it). Each pump iteration is one outer loop: the user
+//! a message submitted at any instant has a closed ledger: it drains or
+//! is returned by abort, checkout, stop, or all-weak idle admission.
+//! Each pump iteration is one outer loop: the user
 //! message commits through the prompt barrier, the tabit-engine engine runs
 //! the turns (a recorder hook stages each completed turn; the roundtrip
 //! commits atomically when the item stream closes it), and the item
@@ -40,6 +40,7 @@ pub(crate) mod wire;
 mod world;
 
 pub use builder::{ModelFactory, SessionBuilder};
+pub(crate) use mailbox::SessionLineage;
 pub use mailbox::{AbortHandle, MailboxHandle};
 pub use rewind::RewindSummary;
 pub use run::{RunOutcome, RunSummary};

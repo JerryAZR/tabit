@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tabit_protocol::{EventFrame, SessionCommand, SessionEvent, StreamId};
+use tabit_protocol::{EventFrame, MessageOrigin, SessionCommand, SessionEvent, StreamId};
 use tabit_wire::client::ChildSpec;
 use tabit_wire::client::Settlement;
 use tabit_wire::node::Locality;
@@ -81,7 +81,7 @@ fn stub_node_role() {
         "stub-layer",
         move |_frame: &EventFrame| {},
         move |command: &SessionCommand| {
-            let SessionCommand::Message { session, text } = command else {
+            let SessionCommand::Message { session, text, .. } = command else {
                 return;
             };
             if let Some(layer) = holder.get() {
@@ -252,6 +252,7 @@ fn the_net_laws_hold_over_real_pipes() {
         Inbound::Command(SessionCommand::Message {
             session: "stub-sess".to_string(),
             text: "over the pipe".to_string(),
+            origin: MessageOrigin::Human,
         }),
     );
     assert!(
@@ -321,29 +322,21 @@ fn the_net_laws_hold_over_real_pipes() {
     );
 }
 
-/// The built example's path — a sibling of this test binary under
-/// the active target dir (robust to `--target-dir` overrides).
-/// Panics when the example was not built: a silent skip once let
-/// whole suites pass unbuilt (the extension suites' convention —
+/// The built example's path under the active target dir (robust to
+/// `--target-dir` overrides). Search ancestors because Cargo has used
+/// both `deps` and `build/<crate>/out` for test executables. Panics
+/// when the example was not built: a silent skip once let whole
+/// suites pass unbuilt (the extension suites' convention —
 /// "workspace binary not built — run the workspace gate").
 fn stub_exe(example: &str) -> std::path::PathBuf {
     let exe = std::env::current_exe().expect("the test binary's path");
-    let name = if cfg!(windows) {
-        format!("{example}.exe")
-    } else {
-        example.to_string()
-    };
-    let examples = exe
-        .parent()
-        .and_then(|parent| parent.parent())
-        .expect("the deps dir beside the test binary")
-        .join("examples");
-    let stub = examples.join(name);
-    assert!(
-        stub.is_file(),
-        "workspace example `{example}` not built — run the workspace suite"
-    );
-    stub
+    let name = format!("{example}{}", std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .map(|dir| dir.join("examples").join(&name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| {
+            panic!("workspace example `{example}` not built — run the workspace suite")
+        })
 }
 
 fn stub_child_exe() -> std::path::PathBuf {

@@ -57,7 +57,8 @@ impl Session {
         prompt: impl Into<Message>,
         on_event: &mut (dyn FnMut(SessionEvent) + Send),
     ) -> RunSummary {
-        self.mailbox.push(prompt.into());
+        self.mailbox
+            .push(prompt.into(), tabit_protocol::MessageOrigin::Human);
         self.pump(on_event).await
     }
 
@@ -67,7 +68,10 @@ impl Session {
     /// accepted — the mailbox is the one door every message enters, which
     /// is what makes "no message is ever lost" structural.
     pub fn submit(&self, text: impl Into<String>) {
-        self.mailbox.push(Message::user(text.into()));
+        self.mailbox.push(
+            Message::user(text.into()),
+            tabit_protocol::MessageOrigin::Human,
+        );
     }
 
     /// Drain the mailbox to quiescence and summarize. Every drain point
@@ -93,19 +97,20 @@ impl Session {
             events: Vec::new(),
         };
         loop {
-            let queued = self.mailbox.has_queued();
             let continuing = self.mailbox.take_continue();
-            if !queued && !continuing {
-                break;
+            let can_continue =
+                continuing && !crate::lock::read(&self.conversation).messages().is_empty();
+            match self.mailbox.admit_idle(can_continue) {
+                super::mailbox::IdleAdmission::Empty if !can_continue => break,
+                super::mailbox::IdleAdmission::Empty | super::mailbox::IdleAdmission::Run => {}
+                super::mailbox::IdleAdmission::Reject(discarded) => {
+                    self.mailbox.notice_discarded(discarded);
+                    continue;
+                }
             }
-            // A continue intent with nothing queued starts the run over
-            // the conversation as it stands — a no-op on an empty
-            // conversation (nothing to continue). Queued messages need
-            // no check here: the engine's first CONVERGE drains and
-            // folds them before the first turn (one drain point).
-            if !queued && crate::lock::read(&self.conversation).messages().is_empty() {
-                break;
-            }
+            // Strong admission leaves the queue intact: the engine's
+            // first CONVERGE drains and folds the whole batch before the
+            // first turn. An empty continue runs over existing history.
             let run = self.run_one(on_event).await;
             // The last terminal decides the outcome; events
             // accumulate across runs.

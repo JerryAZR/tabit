@@ -751,15 +751,14 @@ fn sse_tool_call(id: &str, name: &str, arguments: &str) -> String {
 }
 
 /// Locate a workspace binary (same-package `CARGO_BIN_EXE_*` does not
-/// reach cross-package bins; test exes run from
-/// `<target>/<profile>/deps`, one level below the binaries).
+/// reach cross-package bins). Search ancestors because Cargo has used
+/// both `deps` and `build/<crate>/out` for test executables.
 fn workspace_bin(name: &str) -> PathBuf {
-    std::env::current_exe()
-        .expect("current exe")
-        .parent()
-        .and_then(|deps| deps.parent())
-        .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|path| path.is_file())
+    let exe = std::env::current_exe().expect("current exe");
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .map(|dir| dir.join(&name))
+        .find(|path| path.is_file())
         .unwrap_or_else(|| panic!("workspace binary `{name}` not built — run the workspace gate"))
 }
 
@@ -1218,6 +1217,192 @@ async fn a_followup_continues_the_same_child_session_across_runs() {
             SessionEvent::SessionClosed { id } if id == &child_id
         )),
         "completion is not death: the parked child closes nothing"
+    );
+
+    handle.close_commands();
+    #[allow(unsafe_code, clippy::missing_safety_doc)]
+    unsafe {
+        std::env::remove_var("TABIT_CONFIG");
+        std::env::remove_var("TABIT_SETTINGS");
+    }
+}
+
+/// Direct UI input cannot reactivate a completed child: it comes back on
+/// the child's own stream, untouched by the model, while the parent's
+/// explicitly agent-originated follow-up still reaches the parked child.
+#[tokio::test]
+async fn an_idle_child_discards_human_input_and_still_answers_a_parent_followup() {
+    let _guard = env_lock().lock().await;
+    let server = MockServer::start();
+    let first = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/chat/completions")
+            .body_includes("TASK-MARKER-idle-human")
+            .body_excludes("FOLLOWUP-MARKER-idle-human");
+        then.status(200)
+            .header("content-type", "text/event-stream")
+            .body(sse_answer("child first answer"));
+    });
+    let followup = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/chat/completions")
+            .body_includes("TASK-MARKER-idle-human")
+            .body_includes("FOLLOWUP-MARKER-idle-human");
+        then.status(200)
+            .header("content-type", "text/event-stream")
+            .body(sse_answer("FOLLOWUP answer"));
+    });
+    let config_path = stage_child_config("idle-human", &server);
+    #[allow(unsafe_code, clippy::missing_safety_doc)]
+    unsafe {
+        std::env::set_var("TABIT_CONFIG", &config_path);
+    }
+
+    let parent_cwd = test_dir("idle-human-parent");
+    let store = SessionStore::new(test_dir("idle-human-store"));
+    let node = Arc::new(Node::new("test"));
+    let (parent, model) = pooled_parent(
+        &store,
+        &parent_cwd,
+        node.clone(),
+        vec![
+            tool_turn(
+                "c1",
+                "subagent",
+                json!({"task": "work on TASK-MARKER-idle-human"}),
+            ),
+            text_turn("parent wrap one"),
+        ],
+    );
+    let mut handle = host(&store, node, parent);
+    let parent_id = handle.info().session_id.clone();
+    handle.message(&parent_id, "go");
+    let run1 = run_parent(&mut handle, &parent_id).await;
+    let (_, details) = result_of(&run1, "subagent").expect("the subagent result");
+    let id = details
+        .get("id")
+        .and_then(|v| v.as_str())
+        .expect("the friendly id")
+        .to_string();
+    let child_id = details
+        .get("child_id")
+        .and_then(|v| v.as_str())
+        .expect("the child session")
+        .to_string();
+    assert_eq!(first.calls(), 1, "the initial child run made one request");
+
+    // This is a fresh frontend message, not a parent-agent prompt. The
+    // completed child is idle, so the weak message must be handed back
+    // rather than opening a second child run.
+    let ui_text = "UI-IDLE-MARKER-idle-human";
+    handle.message(&child_id, ui_text);
+    let weak_frames = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let mut frames = Vec::new();
+        loop {
+            let frame = handle
+                .next_event()
+                .await
+                .expect("the stream stays open while the weak input is returned");
+            let discarded = frame
+                .stream
+                .as_ref()
+                .is_some_and(|stream| stream.as_str() == child_id)
+                && matches!(&frame.event, SessionEvent::MessagesDiscarded { .. });
+            frames.push(frame);
+            if discarded {
+                break frames;
+            }
+        }
+    })
+    .await
+    .expect("the idle child returns its weak input before the bounded timeout");
+
+    let discarded_texts: Vec<&str> = weak_frames
+        .iter()
+        .filter(|frame| {
+            frame
+                .stream
+                .as_ref()
+                .is_some_and(|stream| stream.as_str() == child_id)
+        })
+        .filter_map(|frame| match &frame.event {
+            SessionEvent::MessagesDiscarded { messages } => Some(messages),
+            _ => None,
+        })
+        .flatten()
+        .map(|message| message.text.as_str())
+        .collect();
+    assert_eq!(
+        discarded_texts,
+        vec![ui_text],
+        "the session-stamped discard returns exactly the authored UI text"
+    );
+    assert!(
+        !weak_frames.iter().any(|frame| {
+            frame
+                .stream
+                .as_ref()
+                .is_some_and(|stream| stream.as_str() == child_id)
+                && matches!(&frame.event, SessionEvent::UserMessage { .. })
+        }),
+        "the rejected UI message never entered the child's conversation"
+    );
+    assert!(
+        !weak_frames.iter().any(|frame| {
+            frame
+                .stream
+                .as_ref()
+                .is_some_and(|stream| stream.as_str() == child_id)
+                && matches!(
+                    &frame.event,
+                    SessionEvent::RunFinished { .. }
+                        | SessionEvent::RunAborted { .. }
+                        | SessionEvent::RunFailed { .. }
+                )
+        }),
+        "the weak idle input emitted no child run terminal"
+    );
+    assert_eq!(
+        first.calls(),
+        1,
+        "the weak idle input made no provider request"
+    );
+    assert_eq!(followup.calls(), 0, "no follow-up has been sent yet");
+
+    // The discard does not consume or replace the parked child: a real
+    // parent follow-up is strong input and continues the same session.
+    model.push_stream_turn(tool_turn(
+        "c2",
+        "followup",
+        json!({"id": id, "message": "now FOLLOWUP-MARKER-idle-human please"}),
+    ));
+    model.push_stream_turn(text_turn("parent wrap two"));
+    handle.message(&parent_id, "follow up");
+    let run2 = run_parent(&mut handle, &parent_id).await;
+    let (content, follow_details) = result_of(&run2, "followup").expect("the followup result");
+    assert!(
+        content.contains("FOLLOWUP answer"),
+        "the parked child answered the parent follow-up: {content}"
+    );
+    assert_eq!(
+        follow_details.get("id").and_then(|v| v.as_str()),
+        Some(id.as_str()),
+        "the follow-up kept the same friendly id"
+    );
+    assert_eq!(
+        follow_details.get("child_id").and_then(|v| v.as_str()),
+        Some(child_id.as_str()),
+        "the follow-up kept the same child session"
+    );
+    assert_eq!(
+        followup.calls(),
+        1,
+        "exactly the real parent follow-up reached the provider"
+    );
+    assert_eq!(
+        first.calls(),
+        1,
+        "the discarded UI input never made a delayed provider request"
     );
 
     handle.close_commands();

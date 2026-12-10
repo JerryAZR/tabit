@@ -45,7 +45,7 @@ pub use model::{
 };
 pub use protocol::command_tags;
 pub use protocol::{
-    ApiKey, EventFrame, PROTOCOL_VERSION, ServerControlFrame, ServerFrame, SessionCommand,
-    StreamId, to_wire_line,
+    ApiKey, EventFrame, MessageOrigin, PROTOCOL_VERSION, ServerControlFrame, ServerFrame,
+    SessionCommand, StreamId, to_wire_line,
 };
 pub use usage::Usage;
