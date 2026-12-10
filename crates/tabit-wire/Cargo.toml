@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "The frozen wire's client role and the child-process substrate: spawn a tabit-core child, speak the frontend protocol to it."
 
 [lints]

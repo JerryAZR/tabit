@@ -29,7 +29,6 @@ version = "0.3.2"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/JerryAZR/tabit"
-homepage = "https://github.com/JerryAZR/tabit"
 
 [workspace.lints.rust]
 # cargo-llvm-cov builds with `--cfg coverage`; tabit_app::exit flushes
@@ -100,7 +99,6 @@ proc-macro2 = "1.0.95"
 quote = "1.0.40"
 reqwest = { version = "0.13", default-features = false }
 reqwest-middleware = { version = "0.5.2", default-features = false }
-reqwest-retry = "0.9"
 rmcp = "2.2.0"
 percent-encoding = "2.3"
 url = "2.5"

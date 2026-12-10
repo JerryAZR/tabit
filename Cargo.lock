@@ -3238,7 +3238,6 @@ dependencies = [
  "similar",
  "tabit-derive",
  "tabit-engine",
- "tabit-protocol",
  "tabit-providers",
  "tempfile",
  "tokio",

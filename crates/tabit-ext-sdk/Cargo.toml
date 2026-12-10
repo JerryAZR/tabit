@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "The tabit extension SDK: own the pipe loop so authors write tool bodies and hooks."
 
 [lints]

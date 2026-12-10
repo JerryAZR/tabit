@@ -4,7 +4,6 @@ version.workspace = true
 edition = { workspace = true }
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 description = "tabit's provider layer: Anthropic + OpenAI wire clients, streaming, and the portable completion/tool contracts (vendored from rig 0.41.0)."
 
