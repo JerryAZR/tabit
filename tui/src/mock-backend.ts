@@ -7,15 +7,15 @@
  * --scenario X`) so the TUI-side tests exercise the real spawn/pipe/Ctrl+C
  * shape, not an in-process shortcut.
  *
- * Scenarios: basic | tools | subagent | steer | ask | replay | crash |
- * gallery. Every scenario also honors abort, interaction_response, and
+ * Scenarios: basic | tools | subagent | steer | ask | tree_select | replay |
+ * crash | gallery. Every scenario also honors abort, interaction_response, and
  * stdin-close.
  * The subagent scenario ends with the child's v23 `session_closed` (the
  * pool kill, delayed). `continue` answers with a bare turn — no
  * `user_message` (the wire's "nothing new" shape), a no-op when the
  * conversation is empty (contract) or a run is live (the real backend
  * parks the intent; the mock keeps it simple).
- * Scope: the eight scenarios above are the contract — other commands
+ * Scope: the scenarios above are the contract — other commands
  * (`new_session`, `open_session`, `checkout`, `model`, `compact`,
  * `continue`) are total-semantics no-ops here, and the mock does not
  * model error kinds (unknown session, empty message) the real backend
@@ -27,6 +27,7 @@
 
 import * as readline from "node:readline";
 
+import { MOCK_TREE_SELECT_PAYLOAD } from "./mock-events.ts";
 import { PROTOCOL_VERSION, type AvailableModel, type ProviderAuth } from "./protocol.ts";
 
 const scenario = process.argv.includes("--scenario") ? process.argv[process.argv.indexOf("--scenario") + 1] : "basic";
@@ -320,6 +321,33 @@ async function askRun(session: string): Promise<void> {
 		status: { status: "success" },
 	});
 	await runTurnTail(session, turn, `The user picked ${answer?.text ?? "nothing"}. `);
+	emitEvent(session, {
+		type: "run_finished",
+		output: "done",
+		durable: true,
+		started_at_ms: runStartedAt,
+		completed_at_ms: ts(),
+	});
+	running = false;
+}
+
+/** The v29 tree-select roundtrip: a nested card with an initially selected
+ *  group range, answered through the ordinary interaction response lane. */
+async function treeSelectRun(session: string): Promise<void> {
+	runStartedAt = ts();
+	emitEvent(session, { type: "user_message", text: "choose the review scope", entry_id: nextId("entry-") });
+	const turn = nextId("turn-");
+	emitEvent(session, { type: "turn_started", id: turn, started_at_ms: ts() });
+	const request = nextId("ask-");
+	emitEvent(session, {
+		type: "interaction_request",
+		id: request,
+		ui_type: "native:tree_select",
+		payload: MOCK_TREE_SELECT_PAYLOAD,
+	});
+	const answer = (await waitForResponse(session, request)) as { selected?: string[] } | undefined;
+	const selected = answer?.selected?.join(", ") || "nothing";
+	await runTurnTail(session, turn, `Selected ranges: ${selected}. `);
 	emitEvent(session, {
 		type: "run_finished",
 		output: "done",
@@ -741,6 +769,7 @@ stdin.on("line", line => {
 						subagent: subagentRun,
 						steer: steerRun,
 						ask: askRun,
+						tree_select: treeSelectRun,
 						crash: basicRun,
 					}[scenario] ?? basicRun;
 				starter(String(frame.session)).catch(err => {

@@ -24,14 +24,15 @@ const CTRL_U = "\x15";
 
 const selectOne: InteractionCard = {
 	id: "gate1",
+	kind: "choice",
 	uiType: "native:select_one",
 	title: "Allow bash?",
 	body: "ls -la",
 	options: ["Allow", "Allow always", "Block"],
 	freeText: true,
 };
-const selectAny: InteractionCard = { id: "any1", uiType: "native:select_any", title: "pick", body: "b", options: ["a", "b", "c"], freeText: true };
-const pureNote: InteractionCard = { id: "note1", uiType: "native:select_any", title: "tell me", body: "b", options: [], freeText: true };
+const selectAny: InteractionCard = { id: "any1", kind: "choice", uiType: "native:select_any", title: "pick", body: "b", options: ["a", "b", "c"], freeText: true };
+const pureNote: InteractionCard = { id: "note1", kind: "note", uiType: "native:select_any", title: "tell me", body: "b" };
 
 type AnswerRecord = { selected: string[]; text: string | null };
 

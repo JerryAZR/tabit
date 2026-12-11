@@ -237,8 +237,15 @@ pub(crate) fn print_mode(
                         // FRONTEND.md §8 allows several open at once, and
                         // concurrent permission gates make that ordinary).
                         let card = { lock_armed(&armed).pop_front() };
-                        if let Some((id, options)) = card {
-                            link.send(parse_answer(&boot, &id, &options, &line));
+                        if let Some(card) = card {
+                            match card {
+                                ArmedCard::Select { id, options } => {
+                                    link.send(parse_answer(&boot, &id, &options, &line));
+                                }
+                                ArmedCard::TreeSelect { id, card } => {
+                                    link.send(parse_tree_answer(&boot, &id, &card, &line));
+                                }
+                            }
                             let waiting = lock_armed(&armed).len();
                             if waiting > 0 {
                                 eprintln!("--- {waiting} more open question(s), keep answering");
@@ -328,10 +335,48 @@ pub(crate) fn print_mode(
                                     eprintln!("{legend}   — number, then Enter");
                                 }
                                 let mut queue = lock_armed(&armed);
-                                queue.push_back((
-                                    id.clone(),
-                                    options.into_iter().map(|o| o.label).collect(),
-                                ));
+                                queue.push_back(ArmedCard::Select {
+                                    id: id.clone(),
+                                    options: options.into_iter().map(|o| o.label).collect(),
+                                });
+                                if queue.len() > 1 {
+                                    eprintln!(
+                                        "({} open questions — answers apply in order)",
+                                        queue.len()
+                                    );
+                                }
+                            }
+                            templates::ui::TREE_SELECT => {
+                                let card = match serde_json::from_value::<
+                                    templates::TreeSelectCard,
+                                >(payload.clone()) {
+                                    Ok(card) => card,
+                                    Err(_) => {
+                                        eprintln!(
+                                            "(a tree-select card arrived in a shape this surface cannot read)"
+                                        );
+                                        continue;
+                                    }
+                                };
+                                if let Err(error) = card.validate() {
+                                    eprintln!(
+                                        "(a tree-select card arrived in a shape this surface cannot read: {error})"
+                                    );
+                                    continue;
+                                }
+                                eprintln!("\n--- {}", card.title);
+                                if let Some(detail) = &card.detail {
+                                    eprintln!("{detail}");
+                                }
+                                print_tree_nodes(&card.roots, 0);
+                                eprintln!(
+                                    "— space-separated leaf/group ids or a JSON array, then Enter; empty keeps the initial selection; `-` or `[]` clears it"
+                                );
+                                let mut queue = lock_armed(&armed);
+                                queue.push_back(ArmedCard::TreeSelect {
+                                    id: id.clone(),
+                                    card,
+                                });
                                 if queue.len() > 1 {
                                     eprintln!(
                                         "({} open questions — answers apply in order)",
@@ -382,12 +427,18 @@ pub(crate) fn print_mode(
     }
 }
 
-/// One open interaction card: its request id, widget type, and button
-/// labels, waiting for one stdin line. Several may be open at once
-/// (concurrent gates); answers apply FIFO.
-/// One open card awaiting its answer: the request id and
-/// the option labels (numbered answers resolve against them).
-type ArmedCard = (String, Vec<String>);
+/// One open interaction card awaiting a line answer. Several may be
+/// open at once (concurrent gates); answers apply FIFO.
+enum ArmedCard {
+    Select {
+        id: String,
+        options: Vec<String>,
+    },
+    TreeSelect {
+        id: String,
+        card: tabit_protocol::templates::TreeSelectCard,
+    },
+}
 type ArmedSlot = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<ArmedCard>>>;
 
 /// Lock the armed-card queue (poisoning recovers — the queue is only a
@@ -396,6 +447,42 @@ fn lock_armed(
     armed: &ArmedSlot,
 ) -> std::sync::MutexGuard<'_, std::collections::VecDeque<ArmedCard>> {
     armed.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Render a tree-select card in print mode's line-oriented form. Group
+/// ids are selection ranges, so the user can name a whole subtree.
+fn print_tree_nodes(nodes: &[tabit_protocol::templates::TreeNode], depth: usize) {
+    for node in nodes {
+        let (label, detail) = match node {
+            tabit_protocol::templates::TreeNode::Leaf { label, detail, .. }
+            | tabit_protocol::templates::TreeNode::Group { label, detail, .. } => (label, detail),
+        };
+        let detail = detail
+            .as_deref()
+            .map(|detail| format!(" — {detail}"))
+            .unwrap_or_default();
+        eprintln!(
+            "{:indent$}[{}] {label}{detail}",
+            "",
+            node.id(),
+            indent = depth * 2
+        );
+        if let tabit_protocol::templates::TreeNode::Group { children, .. } = node {
+            print_tree_nodes(children, depth + 1);
+        }
+    }
+}
+
+fn tree_contains(node: &tabit_protocol::templates::TreeNode, id: &str) -> bool {
+    if node.id() == id {
+        return true;
+    }
+    match node {
+        tabit_protocol::templates::TreeNode::Leaf { .. } => false,
+        tabit_protocol::templates::TreeNode::Group { children, .. } => {
+            children.iter().any(|child| tree_contains(child, id))
+        }
+    }
 }
 
 #[allow(clippy::expect_used)] // sanctioned crash: pure-data serialization (AGENTS.md doctrine)
@@ -427,6 +514,41 @@ fn parse_answer(session: &str, id: &str, options: &[String], line: &str) -> Sess
         }
     };
     let payload = serde_json::to_value(answer).expect("template payloads always serialize");
+    SessionCommand::InteractionResponse {
+        session: Some(session.to_string()),
+        id: id.to_string(),
+        payload,
+    }
+}
+
+/// Turn one stdin line into a tree-select answer. Group ids remain
+/// compressed ranges. Unknown ids produce an empty answer, matching
+/// print mode's fail-closed unknown-button behavior rather than hanging.
+#[allow(clippy::expect_used)] // sanctioned crash: pure-data serialization
+fn parse_tree_answer(
+    session: &str,
+    id: &str,
+    card: &tabit_protocol::templates::TreeSelectCard,
+    line: &str,
+) -> SessionCommand {
+    let line = line.trim();
+    let mut selected: Vec<String> = if line.is_empty() {
+        card.selected.clone()
+    } else if line == "-" {
+        Vec::new()
+    } else if line.starts_with('[') {
+        serde_json::from_str(line).unwrap_or_default()
+    } else {
+        line.split_whitespace().map(str::to_string).collect()
+    };
+    if selected
+        .iter()
+        .any(|id| !card.roots.iter().any(|root| tree_contains(root, id)))
+    {
+        selected.clear();
+    }
+    let answer = tabit_protocol::templates::TreeSelectAnswer { selected };
+    let payload = serde_json::to_value(answer).expect("tree answer always serializes");
     SessionCommand::InteractionResponse {
         session: Some(session.to_string()),
         id: id.to_string(),
@@ -496,5 +618,81 @@ mod interaction_answer_tests {
         // Out-of-range numbers carry no option: the backend's default
         // (deny for permission) applies rather than a wrong button.
         assert_eq!(answer("s1", "i6", &options(), "9"), (Vec::new(), None));
+    }
+
+    fn tree_card() -> tabit_protocol::templates::TreeSelectCard {
+        tabit_protocol::templates::TreeSelectCard {
+            title: "Choose paths".to_string(),
+            detail: None,
+            roots: vec![
+                tabit_protocol::templates::TreeNode::Group {
+                    id: "src".to_string(),
+                    label: "src/".to_string(),
+                    detail: None,
+                    children: vec![tabit_protocol::templates::TreeNode::Leaf {
+                        id: "src-main".to_string(),
+                        label: "main.rs".to_string(),
+                        detail: None,
+                    }],
+                },
+                tabit_protocol::templates::TreeNode::Leaf {
+                    id: "readme".to_string(),
+                    label: "README.md".to_string(),
+                    detail: None,
+                },
+            ],
+            selected: Vec::new(),
+        }
+    }
+
+    fn tree_answer(card: &tabit_protocol::templates::TreeSelectCard, line: &str) -> Vec<String> {
+        match parse_tree_answer("s1", "tree", card, line) {
+            SessionCommand::InteractionResponse { payload, .. } => {
+                serde_json::from_value::<tabit_protocol::templates::TreeSelectAnswer>(payload)
+                    .expect("tree answer")
+                    .selected
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tree_answers_accept_ranges_and_reject_unknown_ids() {
+        let card = tree_card();
+        assert_eq!(tree_answer(&card, "src"), vec!["src"]);
+        assert_eq!(
+            tree_answer(&card, "src src-main src"),
+            vec!["src", "src-main", "src"],
+            "overlapping ranges remain idempotent for the core"
+        );
+        assert_eq!(tree_answer(&card, "readme"), vec!["readme"]);
+        assert_eq!(tree_answer(&card, "missing"), Vec::<String>::new());
+        assert_eq!(tree_answer(&card, ""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn tree_json_arrays_make_every_schema_valid_id_unambiguous() {
+        let mut card = tree_card();
+        card.roots.push(tabit_protocol::templates::TreeNode::Leaf {
+            id: "-".to_string(),
+            label: "dash".to_string(),
+            detail: None,
+        });
+        card.roots.push(tabit_protocol::templates::TreeNode::Leaf {
+            id: "with space".to_string(),
+            label: "spaces".to_string(),
+            detail: None,
+        });
+        assert_eq!(tree_answer(&card, r#"["-"]"#), vec!["-"]);
+        assert_eq!(tree_answer(&card, r#"["with space"]"#), vec!["with space"]);
+        assert_eq!(tree_answer(&card, "[]"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn tree_empty_input_preserves_the_initial_selection_and_dash_clears_it() {
+        let mut card = tree_card();
+        card.selected = vec!["src".to_string()];
+        assert_eq!(tree_answer(&card, ""), vec!["src"]);
+        assert_eq!(tree_answer(&card, "-"), Vec::<String>::new());
     }
 }

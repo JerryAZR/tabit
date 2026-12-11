@@ -12,7 +12,9 @@
 use crate::events::SessionEvent;
 use serde::{Deserialize, Serialize};
 
-/// The protocol version this build speaks. v28 adds required
+/// The protocol version this build speaks. v29 adds the native
+/// `tree_select` interaction template: an ordered forest whose selection
+/// ranges name leaves or groups. v28 added required
 /// [`SessionCommand::Message`] provenance: every message names its
 /// [`MessageOrigin`], with no compatibility default. The child's first line is
 /// its [`ServerControlFrame::Report`] carrying this version, written
@@ -67,7 +69,7 @@ use serde::{Deserialize, Serialize};
 /// compaction — the `compact` command and its event family (reshaped
 /// in v15 into the
 /// `compaction_begin`/`compaction_step`/`compaction_end` envelope).
-pub const PROTOCOL_VERSION: u32 = 28;
+pub const PROTOCOL_VERSION: u32 = 29;
 
 /// Which session produced an event. The stamp is the session id
 /// itself (v3: the `"main"` alias is retired — one name per session);

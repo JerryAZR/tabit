@@ -1,5 +1,5 @@
 /**
- * The tabit frontend wire vocabulary (FRONTEND.md, protocol v28), mirrored
+ * The tabit frontend wire vocabulary (FRONTEND.md, protocol v29), mirrored
  * from `crates/tabit-protocol` as TypeScript types, plus the lenient parse
  * a hand-rolled client owes the contract: JSON.parse first, switch on
  * known `type`s to a typed union, and hand everything unrecognized back as
@@ -64,10 +64,12 @@
  * are transient (the frontend ages them on its own turn clock). The
  * transcript is conversation; notices live in the dock. v28: every
  * `message` carries required author provenance (`human`, `agent`, or
- * `system_reminder`), with no compatibility default.
+ * `system_reminder`), with no compatibility default. v29: the
+ * `native:tree_select` interaction — nested leaf/group ranges with strict
+ * shape/reference validation and `{ selected }` answers.
  */
 
-export const PROTOCOL_VERSION = 28;
+export const PROTOCOL_VERSION = 29;
 
 // ---------------------------------------------------------------------------
 // Commands (frontend → backend). Fire-and-forget; outcomes arrive as

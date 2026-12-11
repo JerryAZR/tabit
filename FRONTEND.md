@@ -18,7 +18,7 @@ render a specific tool's `details` cargo, the interaction template
 payloads — lives in **TOOLS.md**, its companion since the shapes grew
 past one doc (2026-09 ruling).
 
-Wire shapes below are the **v28 contract**. v3 was the multi-session
+Wire shapes below are the **v29 contract**. v3 was the multi-session
 host — session-addressed commands, `new_session`/`open_session` on the
 channel, the `"main"` stream alias retired (the stream stamp is the
 session id). v4 made backend-level frames **unstamped** (§6) and
@@ -88,9 +88,10 @@ v26 surfaces the catalog channel: a transient
 plus cache version ride `providers_available`'s new `catalog` block.
 v27 replaced the `error` event with `notice { id, level, text }` and
 `notice_cleared { id }`: producers own severity and condition lifetime,
-while frontends own presentation and transient aging (§6). v28 adds
+while frontends own presentation and transient aging (§6). v28 added
 required message provenance and weak human/reminder input to subagent
-children (§4/§5). Each version
+children (§4/§5). v29 adds the native `tree_select` interaction template
+(§8). Each version
 landed as one protocol-version bump with no compatibility period;
 always check the report's `protocol_version`. (`tabit-core --list`
 prints a human table — there is no JSON listing edge.)
@@ -114,7 +115,7 @@ you read and write on the child's stdio (one frame per line; the
    `--max-turns <n>`, `--ephemeral` (in memory, nothing persists).
    You own the lifecycle: you picked the binary, you kill it.
 2. **Read the first line — the report.**
-   `{"type":"report","protocol_version":28}`. Protocol facts only.
+   `{"type":"report","protocol_version":29}`. Protocol facts only.
    **You are the version check**: a version you do not speak is
    yours to kill and clean up (§3). After the report there is no
    handshake state — your commands may flow from your first line
@@ -234,7 +235,7 @@ arrive as events. Input tolerance: blank lines are skipped, a trailing
 size limit** — tool output can be large; buffer accordingly.
 
 ```
-← {"type":"report","protocol_version":28}
+← {"type":"report","protocol_version":29}
 ← {"type":"session_opened","stream":"019…","id":"019…","path":"…","cwd":"…","resumed":true}
 ← {"type":"sessions_available","sessions":[
      {"id":"019…","created_at":"2026-08-22T…","entry_count":14,"path":"…","cwd":"…"}, … ]}
@@ -873,15 +874,15 @@ order.
   types: report, don't swallow** — surface a notice, never fabricate
   an answer.
 - **Templates** (`tabit-protocol::templates` owns the names and
-  payload schemas; they are prebuilt asks, not core types). Two
-  widgets cover the native surface (2026-09 ruling — there is no
-  separate confirm or ask card; both were special cases of these and
-  keeping them named would mislead future developers into believing
-  in a special UI that does not exist): `native:select_one` and
-  `native:select_any`, sharing the one `SelectAnswer` answer shape.
-  **Their request/answer payload schemas and the built-in askers
-  that use them are TOOLS.md's** (the interaction-shapes half of the
-  doc split — this section keeps the mechanics).
+  payload schemas; they are prebuilt asks, not core types). Three
+  widgets cover the native surface: `native:select_one` and
+  `native:select_any`, sharing the one `SelectAnswer` answer shape,
+  and v29's `native:tree_select`, whose answer carries selected
+  leaf/group range ids. **Their request/answer payload schemas and
+  the built-in askers that use them are TOOLS.md's** (the
+  interaction-shapes half of the doc split — this section keeps the
+  mechanics). Print mode renders trees in line-oriented form and accepts
+  space-separated leaf/group range ids.
 - A `free_text` answer is delivered to the model when present (a
   denial reason shapes the retry), not just logged.
 
@@ -993,6 +994,14 @@ Every `PROTOCOL_VERSION` bump or frontend-observable change (wire
 or behavior) gets an entry here in the same commit. (History before
 v19 rode the deleted GUI's CHANGELOG.md — git history holds it.)
 
+- **v29 (2026-12)** — native tree selection (§8): `native:tree_select`
+  carries an ordered forest of tagged leaf/group nodes with optional
+  detail on the card and every node. Selection entries name leaf or
+  group ids; a group id is a compressed range selecting every
+  descendant leaf, not an independently selectable group. Multiple
+  roots are legal, duplicate/overlapping ranges are idempotent, and
+  answers use the same range vocabulary. Frontends derive group
+  tri-state and may compress fully selected groups in answers.
 - **v28 (2026-11)** — message provenance and weak child input (§4/§5):
   `message` gains required `origin` (`human` / `agent` /
   `system_reminder`). Root input and parent-agent input to children stay

@@ -87,6 +87,25 @@ describe("backend: the child seam over the mock", () => {
 		await exitPromise;
 	});
 
+	test("tree_select completes the request/answer/settle/run roundtrip", { timeout: 15000 }, async () => {
+		const { frames, backend, exitPromise } = rigUp("tree_select");
+		await until(() => frames.some(f => typeOf(f) === "session_opened"), 8000, "boot announcement");
+		const opened = frames.find(f => typeOf(f) === "session_opened");
+		if (opened?.kind !== "event" || opened.event.type !== "session_opened") throw new Error("expected session_opened");
+		backend.message(opened.event.id, "choose the review scope");
+		await until(() => frames.some(f => f.kind === "event" && f.event.type === "interaction_request"), 8000, "tree request");
+		const request = frames.find(f => f.kind === "event" && f.event.type === "interaction_request");
+		if (request?.kind !== "event" || request.event.type !== "interaction_request") throw new Error("expected interaction_request");
+		assert.strictEqual(request.event.ui_type, "native:tree_select");
+		const requestId = request.event.id;
+		backend.interactionResponse(opened.event.id, requestId, { selected: ["app"] });
+		await until(() => frames.some(f => typeOf(f) === "run_finished"), 8000, "tree run finish");
+		assert.ok(frames.some(f => f.kind === "event" && f.event.type === "interaction_settled" && f.event.id === requestId));
+		assert.ok(frames.some(f => f.kind === "event" && f.event.type === "text_delta" && f.event.text.includes("Selected ranges: app")));
+		backend.shutdown();
+		await exitPromise;
+	});
+
 	test("login folds the world and re-announces both frames (the ack); a bad login is error { kind: auth }", { timeout: 15000 }, async () => {
 		const { frames, backend, exitPromise } = rigUp("basic");
 		await until(() => frames.some(f => typeOf(f) === "providers_available"), 8000, "boot catalog");

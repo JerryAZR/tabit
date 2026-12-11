@@ -2,7 +2,7 @@
 
 This package is tabit's primary terminal frontend: a full-screen,
 application-owned viewport with a pinned dock over the
-`tabit-core --json` stdio edge. It speaks protocol **v28** (the mirrored
+`tabit-core --json` stdio edge. It speaks protocol **v29** (the mirrored
 types live in `src/protocol.ts`; FRONTEND.md owns the contract) and keeps
 the backend's crash doctrine: restore the terminal, report the failure,
 and let durable session replay drive recovery.
@@ -30,7 +30,7 @@ The presentation-independent transport and the alt-screen view meet at the
 mode/view seam:
 
 - **Transport and protocol**: `backend.ts` (spawn/stderr ring),
-  `protocol.ts` (v28 types + lenient parse), `mock-backend.ts`
+  `protocol.ts` (v29 types + lenient parse), `mock-backend.ts`
   (protocol-faithful child-process mock), and their offline tests.
   `update-check.ts` is frontend-only distribution policy: one
   non-blocking npm check per interactive launch, reported through the
@@ -190,10 +190,44 @@ touching the view.
   incoming ask displaces it, and a pending ask keeps the tree from
   opening.
 
+## Native interaction cards: choices, notes, and tree ranges (v29)
+
+`InteractionCard` is a discriminated union (`choice`, `note`, `tree-select`),
+not a flat option bag. Existing `native:select_one` / `native:select_any`
+choice behavior and zero-option free-text notes keep their established lenient
+parse and answer `{ selected, text }`. Unknown or malformed cards take the
+same cannot-answer path as before; the frontend never invents an answer.
+
+`native:tree_select` has required `title`, nonempty `roots`, and `selected`,
+plus optional presentation-only `detail`. A node is a leaf or a group with
+nonempty `children`; both may carry presentation-only `detail`. Parsing checks
+the complete nested shape, nonempty globally unique ids, and every selected
+reference. Multiple roots, an empty initial selection, duplicate selected
+entries, and overlapping ancestor/descendant entries are legal. Tree answers
+contain only `{ selected }`.
+
+Selection is a set of **leaves**. A leaf id is a one-leaf range; a group id
+expands to all descendant leaves. Groups therefore have only derived
+selected / indeterminate / unselected states. Space on a partial or unselected
+group selects its complete subtree, including descendants hidden by folding;
+space on a fully selected group clears it. Enter emits maximally compressed
+ranges in tree order: a fully selected group contributes its own id, while a
+partial group recursively contributes selected descendant ranges. Expansion
+is frontend-local (all groups initially expanded), with no persistent
+permission behavior.
+
+`TreeSelectView` (`src/components/tree-select.ts`) is the generic component,
+separate from the session-specific `TreeCardView`. Up/down navigate visible
+rows; left collapses or walks to the parent; right expands or enters a group.
+Its cursor-following viewport bounds large cards, and its rows show tree
+connectors, tri-state marks, and optional details. `/mock tree_select` paints
+the card through the real parse/fold path, while `--mock=tree_select` runs the
+complete request/answer/settle/run roundtrip.
+
 ## Implementation status
 
-The walking skeleton, input/history/keybindings, interaction cards,
-session-tree checkout, model and thinking pickers, auth cards, attachment
+The walking skeleton, input/history/keybindings, interaction cards (including
+native tree-select), session-tree checkout, model and thinking pickers, auth cards, attachment
 paste, manual compaction, and per-stream child/focus handling have landed.
 `tui/ROADMAP.md` is the canonical record of those slices and the ordered
 remainder: non-critical QoL, skill/attachment chips waiting on pi-tui's

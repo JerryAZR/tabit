@@ -134,11 +134,9 @@ The child-session facts of one delegation, on the completed arm.
 `tabit-protocol::templates` owns the names and payload schemas; they
 are prebuilt asks, not core types — the core's interaction vocabulary
 is routing only (`id`, `ui_type`, opaque payload; FRONTEND.md §8 owns
-the frame-pair mechanics and the closing rule). Two widgets cover the
-native surface (2026-09 ruling — there is no separate confirm or ask
-card; both were special cases of these and keeping them named would
-mislead future developers into believing in a special UI that does
-not exist):
+the frame-pair mechanics and the closing rule). Three widgets cover
+the native surface (the select pair from 2026-09; tree selection joins
+in protocol v29):
 
 - `native:select_one` — given multiple choices, select exactly one,
   with optional free text. Request `{ title, body, options: [{ label,
@@ -151,11 +149,37 @@ not exist):
   text? }` (0..n). With zero options given this is the free-text ask
   (the deleted `ask_user` tool was this template's reference consumer;
   extensions ask through the same templates).
+- `native:tree_select` — an ordered forest of labeled nodes with
+  optional detail on the card and every node. Optional detail is absent
+  or a string, never null. Request `{ title, detail?, roots, selected
+  }`; answer `{ selected }`. Nodes are tagged
+  unions: `{ kind: "leaf", id, label, detail? }` or `{ kind: "group",
+  id, label, detail?, children }`. Roots and group children are
+  nonempty, ids are nonempty and unique per card, and selected ids
+  must exist.
 
-Both share the one `SelectAnswer` shape: `selected` echoes the chosen
+The select pair shares the one `SelectAnswer` shape: `selected` echoes the chosen
 labels (exactly one for `select_one`), `text` carries the free-text
 answer when invited. A `free_text` answer is delivered to the model
 when present (a denial reason shapes the retry), not just logged.
+
+Tree selection uses **ranges**: a leaf id selects that leaf; a group id
+selects every descendant leaf, never an independently selectable group
+object. Multiple roots are legal, duplicate and ancestor/descendant
+ranges are idempotent, and an empty selection is valid. The request's
+`selected` is the initial range set; the answer uses the same
+vocabulary. Frontends derive group checked/indeterminate/unchecked
+state, toggle groups only as a bulk edit of their leaves, and may
+compress fully selected groups in answers. Producers accept expanded
+or overlapping ranges and expand their union. Unknown ids, empty
+groups, and duplicate node ids are malformed, not silently ignored.
+The UI owns expansion and navigation; persistence, authorization, and
+what initial selection means belong to the producer. Print mode renders
+the same forest with node ids and accepts space-separated leaf/group
+ranges on one line. Empty input preserves the initial selection, `-`
+or `[]` clears it, and an unknown id produces the fail-closed empty
+answer. A JSON array such as `["-"]` or `["path with spaces"]` makes
+ids containing whitespace or the clear-all spelling unambiguous.
 
 The built-in permission gate (`tabit-gate`, pi-sanity's policy) asks
 through `native:select_one` with its own labels — `Allow` / `Block`

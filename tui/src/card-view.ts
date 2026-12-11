@@ -1,5 +1,5 @@
 /**
- * Interaction cards, two implementations chosen once at construction
+ * Interaction cards, three implementations chosen once at construction
  * (owner ruling 2026-09 — the split lives at entry, not as branches in a
  * shared class):
  *
@@ -12,6 +12,8 @@
  *   note. No dismissal: unanswered cards fail closed at the run terminal.
  * - `NoteCardView` — the zero-option free-text ask: the card *is* the
  *   note; enter sends `{selected: [], text}`.
+ * - `TreeSelectView` — hierarchical leaf ranges with derived group tri-state,
+ *   frontend-local folding, and no note input.
  *
  * While a card is open the input listener stands down (bar Ctrl+C), so
  * the card owns the keyboard.
@@ -19,9 +21,13 @@
 
 import { getKeybindings, matchesKey, type Component } from "@earendil-works/pi-tui";
 
+import { TreeSelectView } from "./components/tree-select.ts";
 import { dim } from "./theme.ts";
 
 import type { InteractionCard } from "./mode.ts";
+
+type ChoiceCard = Extract<InteractionCard, { kind: "choice" }>;
+type NoteCard = Extract<InteractionCard, { kind: "note" }>;
 
 export type Answer = (selected: string[], text: string | null) => void;
 
@@ -34,7 +40,17 @@ export interface InteractionCardView extends Component {
 }
 
 export function cardViewFor(card: InteractionCard, onAnswer: Answer, streamLabel?: string): InteractionCardView {
-	return card.options.length > 0 ? new ChoiceCardView(card, onAnswer, streamLabel) : new NoteCardView(card, onAnswer, streamLabel);
+	switch (card.kind) {
+		case "choice":
+			return new ChoiceCardView(card, onAnswer, streamLabel);
+		case "note":
+			return new NoteCardView(card, onAnswer, streamLabel);
+		case "tree-select":
+			return new TreeSelectView(
+				{ title: card.title, detail: card.detail, roots: card.roots, selected: card.selected, streamLabel },
+				selected => onAnswer(selected, null),
+			);
+	}
 }
 
 class ChoiceCardView implements Component {
@@ -43,11 +59,11 @@ class ChoiceCardView implements Component {
 	readonly #toggled = new Set<number>();
 	#note = "";
 	#noteMode = false;
-	readonly #card: InteractionCard;
+	readonly #card: ChoiceCard;
 	readonly #onAnswer: Answer;
 	readonly #streamLabel: string | undefined;
 
-	constructor(card: InteractionCard, onAnswer: Answer, streamLabel?: string) {
+	constructor(card: ChoiceCard, onAnswer: Answer, streamLabel?: string) {
 		this.#card = card;
 		this.#onAnswer = onAnswer;
 		this.#streamLabel = streamLabel;
@@ -150,11 +166,11 @@ class ChoiceCardView implements Component {
 class NoteCardView implements Component {
 	readonly focusable = true;
 	#note = "";
-	readonly #card: InteractionCard;
+	readonly #card: NoteCard;
 	readonly #onAnswer: Answer;
 	readonly #streamLabel: string | undefined;
 
-	constructor(card: InteractionCard, onAnswer: Answer, streamLabel?: string) {
+	constructor(card: NoteCard, onAnswer: Answer, streamLabel?: string) {
 		this.#card = card;
 		this.#onAnswer = onAnswer;
 		this.#streamLabel = streamLabel;

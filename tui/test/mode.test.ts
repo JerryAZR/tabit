@@ -9,8 +9,13 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
+import { cardViewFor } from "../src/card-view.ts";
+import { applyKeybindings } from "../src/keybindings.ts";
+import { mockEventById } from "../src/mock-events.ts";
 import { InteractiveMode, type HeroFacts, type ProgramStatusReport, type BackendLink, type FooterFacts, type InteractionCard, type ModeView, type PendingMessage, type SkillInfo, type SubagentEntry } from "../src/mode.ts";
 import { parseServerFrame, PROTOCOL_VERSION, type ParsedServerFrame } from "../src/protocol.ts";
+
+applyKeybindings();
 
 const SESSION = "0199aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const CHILD = "0199bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -500,6 +505,82 @@ describe("InteractiveMode", () => {
 		feed({ type: "interaction_request", id: "ask2", ui_type: "native:select_one", payload: { title: "t", body: "b", options: [{ label: "A" }] } });
 		feed({ type: "run_finished", output: "", durable: true, started_at_ms: 1, completed_at_ms: 2 });
 		assert.strictEqual(view.closed.some(c => c.id === "ask2" && c.note === "run finished"), true);
+	});
+
+	test("zero-option select_any still parses as a note and keeps its exact text answer", () => {
+		const { backend, view, mode, feed, control } = harness();
+		boot(control, feed);
+		feed({ type: "interaction_request", id: "note1", ui_type: "native:select_any", payload: { title: "Question", options: [], free_text: true } });
+		assert.partialDeepStrictEqual(view.cards[0], { kind: "note", uiType: "native:select_any" });
+		mode.answerCard("note1", [], "answer text");
+		assert.deepStrictEqual(backend.sent, [{ kind: "interaction_response", session: SESSION, id: "note1", payload: { selected: [], text: "answer text" } }]);
+	});
+
+	test("tree_select parses nested cards and answers compressed ranges through the real fold/view path", () => {
+		const { backend, view, mode, feed, control } = harness();
+		boot(control, feed);
+		feed({
+			type: "interaction_request",
+			id: "tree1",
+			ui_type: "native:tree_select",
+			payload: {
+				title: "Choose paths",
+				detail: "Groups stand for all descendant leaves",
+				roots: [
+					{ kind: "group", id: "g", label: "Group", children: [
+						{ kind: "leaf", id: "a", label: "A", detail: "leaf detail" },
+						{ kind: "group", id: "nested", label: "Nested", children: [{ kind: "leaf", id: "b", label: "B" }] },
+					] },
+					{ kind: "leaf", id: "other-root", label: "Other root" },
+				],
+				selected: ["g", "a", "g"],
+			},
+		});
+		assert.strictEqual(view.cards.length, 1);
+		const card = view.cards[0]!;
+		assert.partialDeepStrictEqual(card, { kind: "tree-select", uiType: "native:tree_select", detail: "Groups stand for all descendant leaves" });
+		const cardView = cardViewFor(card, (selected, text) => mode.answerCard(card.id, selected, text));
+		cardView.handleInput("\r");
+		assert.deepStrictEqual(backend.sent, [{ kind: "interaction_response", session: SESSION, id: "tree1", payload: { selected: ["g"] } }]);
+		assert.deepStrictEqual(view.closed, [{ id: "tree1", note: undefined }]);
+	});
+
+	test("tree_select strictly rejects malformed shapes and references without fabricating answers", () => {
+		const { backend, view, mode, feed, control } = harness();
+		boot(control, feed);
+		const leaf = { kind: "leaf", id: "a", label: "A" };
+		const valid = { title: "Tree", roots: [leaf], selected: [] };
+		const malformed: unknown[] = [
+			null,
+			{ ...valid, title: undefined },
+			{ ...valid, roots: undefined },
+			{ ...valid, roots: [] },
+			{ ...valid, roots: {} },
+			{ ...valid, selected: undefined },
+			{ ...valid, selected: ["missing"] },
+			{ ...valid, selected: [1] },
+			{ ...valid, roots: [{ ...leaf, id: "" }] },
+			{ ...valid, roots: [{ ...leaf, label: 1 }] },
+			{ ...valid, roots: [{ ...leaf, kind: "unknown" }] },
+			{ ...valid, roots: [{ ...leaf, detail: 1 }] },
+			{ ...valid, detail: 1 },
+			{ ...valid, detail: null },
+			{ ...valid, roots: [{ ...leaf, detail: null }] },
+			{ ...valid, roots: [{ kind: "group", id: "g", label: "G", detail: null, children: [leaf] }] },
+			{ ...valid, roots: [{ ...leaf, children: [{ ...leaf, id: "b" }] }] },
+			{ ...valid, roots: [{ kind: "group", id: "g", label: "G", children: [] }] },
+			{ ...valid, roots: [{ kind: "group", id: "g", label: "G", children: {} }] },
+			{ ...valid, roots: [leaf, { ...leaf }] },
+			{ ...valid, roots: [{ kind: "group", id: "g", label: "G", children: [leaf] }, { ...leaf }] },
+		];
+		for (const [index, payload] of malformed.entries()) {
+			feed({ type: "interaction_request", id: `bad-tree-${index}`, ui_type: "native:tree_select", payload });
+		}
+		assert.strictEqual(view.cards.length, 0);
+		assert.strictEqual(view.notes.filter(note => note.text === "cannot answer card (native:tree_select) — unsupported shape").length, malformed.length);
+		assert.strictEqual(mode.hasOpenCard, false);
+		mode.answerCard("bad-tree-0", [], null);
+		assert.deepStrictEqual(backend.sent, []);
 	});
 
 	test("the thinking picker dispatch: /thinking opens on a dial, select sends the model command with the level", () => {
@@ -1019,6 +1100,20 @@ describe("InteractiveMode", () => {
 		assert.strictEqual((sent?.payload as Record<string, unknown>).type, "run_failed");
 		mode.mockEvent("nope");
 		assert.strictEqual(view.notes.some(n => n.text.includes("unknown mock event: nope")), true);
+	});
+
+	test("the canned /mock tree_select exhibit parses, folds, renders, and answers", () => {
+		const { backend, view, mode, feed, control } = harness({ mock: true });
+		boot(control, feed);
+		const entry = mockEventById("tree_select");
+		assert.ok(entry !== undefined);
+		feed(entry.event());
+		const card = view.cards.at(-1);
+		assert.ok(card?.kind === "tree-select");
+		const cardView = cardViewFor(card, (selected, text) => mode.answerCard(card.id, selected, text));
+		assert.ok(cardView.render(100).join("\n").includes("Select review scope"));
+		cardView.handleInput("\r");
+		assert.deepStrictEqual(backend.sent.at(-1), { kind: "interaction_response", session: SESSION, id: "mock-tree-select", payload: { selected: ["src"] } });
 	});
 
 	test("bare /mock opens the picker through the root callback", () => {

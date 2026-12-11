@@ -5,7 +5,20 @@ Process: merged back to main as `tui/` (2026-10); work continues on
 `master`. Follow pi's proven patterns (`reports/pi.md`,
 the pi repo); **deviations need justification stated in advance**.
 
-Protocol state: **v28** (synced; see FRONTEND.md's changelog).
+Protocol state: **v29** (synced; see FRONTEND.md's changelog).
+
+## Native tree-select interaction — landed (v29)
+
+The first native tree-select slice is frontend-only. Strict nested
+card/reference validation and the discriminated interaction-card union live in
+`src/mode.ts`; the generic, viewport-bounded `TreeSelectView` lives in
+`src/components/tree-select.ts`, separate from the session rewind tree.
+Leaf-set selection expands initial group ranges, group rows derive tri-state,
+space toggles hidden descendants too, and Enter emits maximally compressed
+ranges. Empty selections are legal. Folding is local, details are
+presentation-only, and no permission persistence or authorization-service
+integration is included. `/mock tree_select` and `--mock=tree_select` cover
+the gallery and complete answer roundtrip.
 
 ## 1. `/model` picker — landed (f3d4699, v22 sync a7d2283)
 

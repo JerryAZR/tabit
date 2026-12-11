@@ -54,15 +54,38 @@ export interface PendingMessage {
 	text: string;
 }
 
-export interface InteractionCard {
+export type TreeNode =
+	| { kind: "leaf"; id: string; label: string; detail?: string }
+	| { kind: "group"; id: string; label: string; detail?: string; children: TreeNode[] };
+
+interface InteractionCardBase {
 	id: string;
-	uiType: string;
 	title: string;
-	body: string;
-	/** Option labels in wire order; the answer indexes into these. */
-	options: string[];
-	freeText: boolean;
 }
+
+/** Native interaction templates stay a discriminated union: trees are not
+ *  flat options, and a free-text note is not an empty choice list. */
+export type InteractionCard =
+	| (InteractionCardBase & {
+		kind: "choice";
+		uiType: "native:select_one" | "native:select_any";
+		body: string;
+		/** Option labels in wire order; the answer indexes into these. */
+		options: string[];
+		freeText: boolean;
+	  })
+	| (InteractionCardBase & {
+		kind: "note";
+		uiType: "native:select_one" | "native:select_any";
+		body: string;
+	  })
+	| (InteractionCardBase & {
+		kind: "tree-select";
+		uiType: "native:tree_select";
+		detail?: string;
+		roots: TreeNode[];
+		selected: string[];
+	  });
 
 export interface FooterFacts {
 	/** The focused stream's label (a child's task title) — undefined on
@@ -732,15 +755,15 @@ export class InteractiveMode {
 		if (s?.running === true) this.#backend.abort(s.id);
 	}
 
-	/** Answer a card: `selected` echoes the chosen labels (exactly one
-	 *  for select_one, 0..n for select_any), `text` carries the note when
-	 *  the card invited one. The answer routes to the card's own stream —
-	 *  focus is irrelevant to it. */
+	/** Answer a card: choices echo labels and tree-select echoes compressed
+	 *  ranges; `text` carries a choice/note's note and is omitted for trees.
+	 *  The answer routes to the card's own stream — focus is irrelevant. */
 	answerCard(id: string, selected: string[], text: string | null): void {
 		const entry = this.#cards.get(id);
 		if (entry === undefined) return;
 		this.#cards.delete(id);
-		this.#backend.interactionResponse(entry.stream, id, { selected, text });
+		const payload = entry.card.kind === "tree-select" ? { selected } : { selected, text };
+		this.#backend.interactionResponse(entry.stream, id, payload);
 		this.#view.closeCard(id, undefined);
 		this.#emitSubagents();
 		this.#reportProgramStatus();
@@ -1505,12 +1528,14 @@ function taskTitle(args: string | null | undefined): string | undefined {
 }
 
 /**
- * Lenient card parse for the two native templates (TOOLS.md):
- * `SelectOneCard`/`SelectAnyCard` → `{ title, body, options[{label}], free_text }`.
- * Anything else comes back undefined — the caller surfaces a cannot-answer
- * notice instead of guessing.
+ * Choice cards retain their established lenient parse. Tree-select cards are
+ * strict: every required field, every node, global id uniqueness, and every
+ * selected reference is checked before the card can reach an answer path.
+ * Anything unsupported or malformed returns undefined for the caller's
+ * cannot-answer notice; no answer is fabricated.
  */
 function parseCard(id: string, uiType: string, payload: unknown): InteractionCard | undefined {
+	if (uiType === "native:tree_select") return parseTreeSelectCard(id, payload);
 	if (uiType !== "native:select_one" && uiType !== "native:select_any") return undefined;
 	if (typeof payload !== "object" || payload === null) return undefined;
 	const p = payload as Record<string, unknown>;
@@ -1522,12 +1547,56 @@ function parseCard(id: string, uiType: string, payload: unknown): InteractionCar
 	const freeText = p.free_text === true;
 	// A card with neither options nor free text has no answer path.
 	if (options.length === 0 && !freeText) return undefined;
-	return {
+	const base = {
 		id,
-		uiType,
+		uiType: uiType as "native:select_one" | "native:select_any",
 		title: typeof p.title === "string" ? p.title : "(untitled ask)",
 		body: typeof p.body === "string" ? p.body : "",
-		options,
-		freeText,
 	};
+	if (options.length === 0) return { ...base, kind: "note" };
+	return { ...base, kind: "choice", options, freeText };
+}
+
+function parseTreeSelectCard(id: string, payload: unknown): InteractionCard | undefined {
+	if (typeof payload !== "object" || payload === null) return undefined;
+	const p = payload as Record<string, unknown>;
+	if (Object.keys(p).some(key => !["title", "detail", "roots", "selected"].includes(key))) return undefined;
+	if (typeof p.title !== "string" || (p.detail !== undefined && typeof p.detail !== "string")) return undefined;
+	if (!Array.isArray(p.roots) || p.roots.length === 0 || !Array.isArray(p.selected)) return undefined;
+	const ids = new Set<string>();
+	const roots: TreeNode[] = [];
+	for (const value of p.roots) {
+		if (!parseTreeNode(value, ids)) return undefined;
+		roots.push(value);
+	}
+	if (!p.selected.every(selected => typeof selected === "string" && ids.has(selected))) return undefined;
+	return {
+		id,
+		kind: "tree-select",
+		uiType: "native:tree_select",
+		title: p.title,
+		...(p.detail !== undefined ? { detail: p.detail as string } : {}),
+		roots,
+		selected: p.selected as string[],
+	};
+}
+
+function parseTreeNode(value: unknown, ids: Set<string>): value is TreeNode {
+	if (typeof value !== "object" || value === null) return false;
+	const node = value as Record<string, unknown>;
+	if ((node.kind !== "leaf" && node.kind !== "group") || typeof node.id !== "string" || node.id === "" || typeof node.label !== "string") {
+		return false;
+	}
+	const allowed = node.kind === "group" ? ["kind", "id", "label", "detail", "children"] : ["kind", "id", "label", "detail"];
+	if (Object.keys(node).some(key => !allowed.includes(key))) return false;
+	if (node.detail !== undefined && typeof node.detail !== "string") return false;
+	if (ids.has(node.id)) return false;
+	ids.add(node.id);
+	if (node.kind === "group") {
+		if (!Array.isArray(node.children) || node.children.length === 0) return false;
+		for (const child of node.children) {
+			if (!parseTreeNode(child, ids)) return false;
+		}
+	}
+	return true;
 }

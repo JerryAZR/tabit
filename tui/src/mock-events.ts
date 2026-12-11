@@ -17,7 +17,40 @@ export interface MockEventEntry {
 	event(): Record<string, unknown>;
 }
 
+/** Shared by the /mock exhibit and the full tree_select mock scenario. */
+export const MOCK_TREE_SELECT_PAYLOAD = {
+	title: "Select review scope",
+	detail: "Groups are ranges; partial groups show an indeterminate mark",
+	roots: [
+		{
+			kind: "group",
+			id: "app",
+			label: "Application",
+			detail: "source and documentation",
+			children: [
+				{
+					kind: "group",
+					id: "src",
+					label: "Source",
+					children: [
+						{ kind: "leaf", id: "main", label: "Main", detail: "entry point" },
+						{ kind: "leaf", id: "lib", label: "Library" },
+					],
+				},
+				{ kind: "leaf", id: "readme", label: "README" },
+			],
+		},
+		{ kind: "leaf", id: "license", label: "License" },
+	],
+	selected: ["src"],
+};
+
 export const MOCK_EVENTS: MockEventEntry[] = [
+	{
+		id: "tree_select",
+		description: "a nested tree-select card (tri-state, folding, ranges)",
+		event: () => ({ type: "interaction_request", id: "mock-tree-select", ui_type: "native:tree_select", payload: MOCK_TREE_SELECT_PAYLOAD }),
+	},
 	{
 		id: "run_failed",
 		description: "a run fails mid-turn (error callout)",
