@@ -1001,7 +1001,9 @@ v19 rode the deleted GUI's CHANGELOG.md — git history holds it.)
   descendant leaf, not an independently selectable group. Multiple
   roots are legal, duplicate/overlapping ranges are idempotent, and
   answers use the same range vocabulary. Frontends derive group
-  tri-state and may compress fully selected groups in answers.
+  tri-state and may compress fully selected groups in answers. Extension
+  modification authorization uses this card for its ask subset, with all
+  ask paths initially selected and per-path allow/deny outcomes.
 - **v28 (2026-11)** — message provenance and weak child input (§4/§5):
   `message` gains required `origin` (`human` / `agent` /
   `system_reminder`). Root input and parent-agent input to children stay

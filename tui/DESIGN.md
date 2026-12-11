@@ -224,6 +224,16 @@ connectors, tri-state marks, and optional details. `/mock tree_select` paints
 the card through the real parse/fold path, while `--mock=tree_select` runs the
 complete request/answer/settle/run roundtrip.
 
+`--mock=authorize` is the hands-on modification-approval exhibit. After any
+message, its mock child requests approval for `.git/config`, `.git/HEAD`, and
+`~/.config/tabit/config.toml`, initially selected by their two group ranges;
+these are actual ask categories in the default write policy. README.md is
+statically allowed and an outside-workspace file statically denied; neither
+enters the tree. The mock expands the returned ranges, keeps those static
+decisions fixed, and emits the resulting per-path allowed/denied report as
+visible turn text before finishing the run. It exercises the wire interaction
+only, not the authorization service.
+
 ## Implementation status
 
 The walking skeleton, input/history/keybindings, interaction cards (including

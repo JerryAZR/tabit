@@ -45,6 +45,29 @@ const typeOf = (frame: ParsedServerFrame): string | undefined => {
 	return frame.type;
 };
 
+async function answerAuthorize(selected: string[]) {
+	const { frames, backend, exitPromise } = rigUp("authorize");
+	await until(() => frames.some(f => typeOf(f) === "session_opened"), 8000, "boot announcement");
+	const opened = frames.find(f => typeOf(f) === "session_opened");
+	if (opened?.kind !== "event" || opened.event.type !== "session_opened") throw new Error("expected session_opened");
+	backend.message(opened.event.id, "request a modification batch");
+	await until(() => frames.some(f => f.kind === "event" && f.event.type === "interaction_request"), 8000, "authorize request");
+	const request = frames.find(f => f.kind === "event" && f.event.type === "interaction_request");
+	if (request?.kind !== "event" || request.event.type !== "interaction_request") throw new Error("expected interaction_request");
+	assert.strictEqual(request.event.ui_type, "native:tree_select");
+	const requestId = request.event.id;
+	const payload = request.event.payload;
+	backend.interactionResponse(opened.event.id, requestId, { selected });
+	await until(() => frames.some(f => typeOf(f) === "run_finished"), 8000, "authorize run finish");
+	assert.ok(frames.some(f => f.kind === "event" && f.event.type === "interaction_settled" && f.event.id === requestId));
+	const report = frames.flatMap(frame =>
+		frame.kind === "event" && frame.event.type === "text_delta" ? [frame.event.text] : [],
+	).join("");
+	backend.shutdown();
+	await exitPromise;
+	return { payload, report };
+}
+
 describe("backend: the child seam over the mock", () => {
 	test("boot ordering: the report first, then the boot session's announcement, catalogs, model, replay", { timeout: 15000 }, async () => {
 		const { frames, backend, exitPromise } = rigUp("replay");
@@ -104,6 +127,51 @@ describe("backend: the child seam over the mock", () => {
 		assert.ok(frames.some(f => f.kind === "event" && f.event.type === "text_delta" && f.event.text.includes("Selected ranges: app")));
 		backend.shutdown();
 		await exitPromise;
+	});
+
+	test("authorize expands group ranges, retains static decisions, and reports every path", { timeout: 15000 }, async () => {
+		const { payload: value, report } = await answerAuthorize(["git", "home-config"]);
+		const payload = value as {
+			title: string;
+			detail: string;
+			selected: string[];
+			roots: Array<{ id: string; children: Array<{ id: string }> }>;
+		};
+		assert.strictEqual(payload.title, "Approve modifications");
+		assert.match(payload.detail, /Mock extension: release/);
+		assert.match(payload.detail, /1 allowed path, 1 denied path/);
+		assert.deepStrictEqual(payload.selected, ["git", "home-config"]);
+		assert.deepStrictEqual(payload.roots.map(root => root.id), ["git", "home-config"]);
+		assert.deepStrictEqual(
+			payload.roots.flatMap(root => root.children.map(leaf => leaf.id)),
+			[".git/config", ".git/HEAD", "~/.config/tabit/config.toml"],
+		);
+		assert.strictEqual(
+			report,
+			"Authorization result for mock extension `release`:\n\n" +
+				"Allowed:\n" +
+				"- README.md (static allow)\n" +
+				"- .git/config (selected)\n" +
+				"- .git/HEAD (selected)\n" +
+				"- ~/.config/tabit/config.toml (selected)\n\n" +
+				"Denied:\n" +
+				`- ${process.platform === "win32" ? "C:/Windows/system32/tabit-mock.conf" : "/etc/tabit-mock.conf"} (static deny)\n`,
+		);
+	});
+
+	test("authorize denies unselected ask leaves without changing static policy", { timeout: 15000 }, async () => {
+		const { report } = await answerAuthorize([".git/config"]);
+		assert.strictEqual(
+			report,
+			"Authorization result for mock extension `release`:\n\n" +
+				"Allowed:\n" +
+				"- README.md (static allow)\n" +
+				"- .git/config (selected)\n\n" +
+				"Denied:\n" +
+				`- ${process.platform === "win32" ? "C:/Windows/system32/tabit-mock.conf" : "/etc/tabit-mock.conf"} (static deny)\n` +
+				"- .git/HEAD (not selected)\n" +
+				"- ~/.config/tabit/config.toml (not selected)\n",
+		);
 	});
 
 	test("login folds the world and re-announces both frames (the ack); a bad login is error { kind: auth }", { timeout: 15000 }, async () => {

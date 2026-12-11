@@ -20,9 +20,10 @@
 //!
 //! Modification authorization resolves relative paths against the
 //! session cwd and returns one decision per input in order. Static
-//! allow/deny comes straight from the injected resolver. Until batch
-//! approval UI exists, `ask` resolves to deny with an explicit reason;
-//! no raw ask crosses the service boundary.
+//! allow/deny comes straight from the injected resolver. The ask subset
+//! uses `native:tree_select` when an approval channel exists, with all
+//! ask paths initially selected. Without one, `ask` resolves to deny
+//! with an explicit reason; no raw ask crosses the service boundary.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -32,11 +33,13 @@ use futures::future::BoxFuture;
 use tabit_config::TabitConfig;
 use tabit_engine::agent::{Agent, MultiTurnStreamItem};
 use tabit_engine::streaming::StreamingPrompt as _;
+use tabit_engine::tool::interaction::{InteractionOutcome, UserInteraction};
 use tabit_engine::tool::services::{
     HostServices, ModelPromptOk, ModelPromptRequest, ModificationDecision, ServiceUsage,
     WritePolicy, WritePolicyResolver,
 };
 use tabit_protocol::ModelSelection;
+use tabit_protocol::templates::{TreeSelectAnswer, ui};
 use tabit_providers::completion::Usage;
 
 use crate::session::ModelFactory;
@@ -74,6 +77,9 @@ pub struct ExtensionServices {
     write_policy: Option<Arc<dyn WritePolicyResolver>>,
     /// The base for relative modification paths, matching direct tools.
     cwd: PathBuf,
+    /// The approval channel for ask paths. Absence denies asks, matching
+    /// the built-in gate's headless behavior.
+    interaction: Option<Arc<dyn UserInteraction>>,
 }
 
 impl ExtensionServices {
@@ -92,7 +98,15 @@ impl ExtensionServices {
             ledger,
             write_policy,
             cwd,
+            interaction: None,
         }
+    }
+
+    /// Attach the session's approval channel without changing the model or
+    /// policy construction surface used by embedders and tests.
+    pub fn with_interaction(mut self, interaction: Option<Arc<dyn UserInteraction>>) -> Self {
+        self.interaction = interaction;
+        self
     }
 }
 
@@ -187,11 +201,13 @@ impl HostServices for ExtensionServices {
 
     fn authorize_modifications(
         &self,
-        _caller: &str,
+        caller: &str,
         paths: Vec<String>,
     ) -> BoxFuture<'static, Result<Vec<ModificationDecision>, String>> {
         let resolver = self.write_policy.clone();
         let cwd = self.cwd.clone();
+        let interaction = self.interaction.clone();
+        let caller = caller.to_string();
         Box::pin(async move {
             if paths.is_empty() {
                 return Ok(Vec::new());
@@ -202,35 +218,91 @@ impl HostServices for ExtensionServices {
             let Some(resolver) = resolver else {
                 return Err("no write policy resolver is attached to this session".to_string());
             };
-            Ok(paths
-                .into_iter()
-                .map(|path| {
-                    let path = Path::new(&path);
-                    let resolved = if path.is_absolute() {
-                        path.to_path_buf()
-                    } else {
-                        cwd.join(path)
-                    };
-                    let check = resolver.check_write(&resolved.to_string_lossy());
-                    match check.policy {
-                        WritePolicy::Allow => ModificationDecision::Allow,
-                        WritePolicy::Ask => ModificationDecision::Deny {
-                            reason: Some(match check.reason {
-                                Some(reason) => {
-                                    format!("{reason} (batch approval is not available)")
-                                }
-                                None => {
-                                    "modification requires approval; batch approval is not available"
-                                        .to_string()
-                                }
-                            }),
-                        },
-                        WritePolicy::Deny => {
-                            ModificationDecision::Deny { reason: check.reason }
+
+            let mut allowed = 0;
+            let mut denied = 0;
+            let mut decisions = Vec::with_capacity(paths.len());
+            let mut ask_paths = Vec::new();
+            for (index, path) in paths.into_iter().enumerate() {
+                let path = Path::new(&path);
+                let resolved = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    cwd.join(path)
+                };
+                let resolved = resolved.to_string_lossy().into_owned();
+                let check = resolver.check_write(&resolved);
+                match check.policy {
+                    WritePolicy::Allow => {
+                        allowed += 1;
+                        decisions.push(ModificationDecision::Allow);
+                    }
+                    WritePolicy::Ask => {
+                        let reason = check.reason;
+                        let no_ui_reason = match &reason {
+                            Some(reason) => {
+                                format!("{reason} (batch approval is not available)")
+                            }
+                            None => {
+                                "modification requires approval; batch approval is not available"
+                                    .to_string()
+                            }
+                        };
+                        ask_paths.push((index, resolved, reason));
+                        decisions.push(ModificationDecision::Deny {
+                            reason: Some(no_ui_reason),
+                        });
+                    }
+                    WritePolicy::Deny => {
+                        denied += 1;
+                        decisions.push(ModificationDecision::Deny {
+                            reason: check.reason,
+                        });
+                    }
+                }
+            }
+
+            if !ask_paths.is_empty()
+                && let Some(interaction) = interaction
+            {
+                let card_paths: Vec<(usize, String)> = ask_paths
+                    .iter()
+                    .map(|(index, path, _)| (*index, path.clone()))
+                    .collect();
+                let card =
+                    crate::modification::approval_card(&caller, allowed, denied, &card_paths);
+                let payload = serde_json::to_value(&card)
+                    .map_err(|error| format!("cannot serialize approval card: {error}"))?;
+                let selected = match interaction.request(ui::TREE_SELECT, payload).await {
+                    InteractionOutcome::Answered(answer) => {
+                        match serde_json::from_value::<TreeSelectAnswer>(answer) {
+                            Ok(answer) => card.expand_selection(&answer.selected).ok(),
+                            Err(_) => None,
                         }
                     }
-                })
-                .collect())
+                    InteractionOutcome::Dismissed => None,
+                };
+                for (index, _, reason) in ask_paths {
+                    let approved = selected
+                        .as_ref()
+                        .is_some_and(|ids| ids.contains(&crate::modification::leaf_id(index)));
+                    if let Some(decision) = decisions.get_mut(index) {
+                        *decision = if approved {
+                            ModificationDecision::Allow
+                        } else {
+                            ModificationDecision::Deny {
+                                reason: Some(match reason {
+                                    Some(reason) => format!("{reason} (not approved)"),
+                                    None => {
+                                        "modification requires approval (not approved)".to_string()
+                                    }
+                                }),
+                            }
+                        };
+                    }
+                }
+            }
+            Ok(decisions)
         })
     }
 }

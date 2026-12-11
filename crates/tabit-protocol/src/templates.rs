@@ -136,6 +136,29 @@ impl TreeNode {
         }
     }
 
+    fn find(&self, id: &str) -> Option<&TreeNode> {
+        if self.id() == id {
+            return Some(self);
+        }
+        match self {
+            Self::Leaf { .. } => None,
+            Self::Group { children, .. } => children.iter().find_map(|child| child.find(id)),
+        }
+    }
+
+    fn collect_leaf_ids(&self, leaves: &mut std::collections::HashSet<String>) {
+        match self {
+            Self::Leaf { id, .. } => {
+                leaves.insert(id.clone());
+            }
+            Self::Group { children, .. } => {
+                for child in children {
+                    child.collect_leaf_ids(leaves);
+                }
+            }
+        }
+    }
+
     fn validate(&self, ids: &mut std::collections::HashSet<String>) -> Result<(), String> {
         let id = self.id();
         if id.is_empty() {
@@ -179,6 +202,25 @@ pub struct TreeSelectCard {
 }
 
 impl TreeSelectCard {
+    /// Expand leaf and group selection ranges into the union of their
+    /// descendant leaf ids. Duplicate and overlapping ranges are
+    /// idempotent; every range must name a node in this card.
+    pub fn expand_selection(
+        &self,
+        selected: &[String],
+    ) -> Result<std::collections::HashSet<String>, String> {
+        let mut leaves = std::collections::HashSet::new();
+        for id in selected {
+            let node = self
+                .roots
+                .iter()
+                .find_map(|root| root.find(id))
+                .ok_or_else(|| format!("selected id `{id}` does not name a tree node"))?;
+            node.collect_leaf_ids(&mut leaves);
+        }
+        Ok(leaves)
+    }
+
     /// Validate structural invariants and selection references. This is
     /// explicit rather than a deserialization fallback: malformed cards
     /// must never have unknown ids silently discarded.

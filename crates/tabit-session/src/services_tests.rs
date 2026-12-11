@@ -12,11 +12,13 @@ use std::sync::Arc;
 use tabit_config::TabitConfig;
 use tabit_engine::agent::ModelHandle;
 use tabit_engine::test_utils::{MockCompletionModel, MockStreamEvent};
+use tabit_engine::tool::interaction::{InteractionOutcome, UserInteraction};
 use tabit_engine::tool::services::{
     HostServices as _, ModelPromptRequest, ModificationDecision, WritePolicy, WritePolicyCheck,
     WritePolicyResolver,
 };
 use tabit_protocol::ModelSelection;
+use tabit_protocol::templates::TreeSelectCard;
 
 use crate::services::ExtensionServices;
 use crate::session::ModelFactory;
@@ -398,6 +400,111 @@ async fn modification_authorization_without_a_resolver_rejects_nonempty_paths() 
         .await
         .expect_err("a nonempty batch needs a write policy");
     assert!(error.contains("no write policy resolver"), "{error}");
+}
+
+struct ScriptedInteraction {
+    answer: serde_json::Value,
+    seen: std::sync::Mutex<Option<(String, serde_json::Value)>>,
+}
+
+impl UserInteraction for ScriptedInteraction {
+    fn request(
+        &self,
+        ui_type: &str,
+        payload: serde_json::Value,
+    ) -> futures::future::BoxFuture<'static, InteractionOutcome> {
+        *self.seen.lock().expect("interaction lock") = Some((ui_type.to_string(), payload));
+        let answer = self.answer.clone();
+        Box::pin(async move { InteractionOutcome::Answered(answer) })
+    }
+}
+
+#[tokio::test]
+async fn modification_authorization_uses_tree_selection_for_ask_paths() {
+    let interaction = Arc::new(ScriptedInteraction {
+        answer: serde_json::json!({"selected": ["m1"]}),
+        seen: std::sync::Mutex::new(None),
+    });
+    let services = ExtensionServices::new(
+        factory(),
+        config(),
+        ModelSelection::new("mock", "m"),
+        Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        Some(Arc::new(StaticWritePolicy::default())),
+        test_cwd(),
+    )
+    .with_interaction(Some(interaction.clone()));
+
+    let decisions = services
+        .authorize_modifications(
+            "authorizer",
+            vec![
+                "allow.txt".to_string(),
+                "ask.txt".to_string(),
+                "ask-without-reason.txt".to_string(),
+                "deny.txt".to_string(),
+            ],
+        )
+        .await
+        .expect("the approval resolves");
+    assert_eq!(
+        decisions,
+        vec![
+            ModificationDecision::Allow,
+            ModificationDecision::Allow,
+            ModificationDecision::Deny {
+                reason: Some("modification requires approval (not approved)".to_string()),
+            },
+            ModificationDecision::Deny {
+                reason: Some("protected by policy".to_string()),
+            },
+        ]
+    );
+
+    let (ui_type, payload) = interaction
+        .seen
+        .lock()
+        .expect("interaction lock")
+        .clone()
+        .expect("one approval card");
+    assert_eq!(ui_type, "native:tree_select");
+    let card: TreeSelectCard = serde_json::from_value(payload).expect("tree card");
+    card.validate().expect("valid card");
+    assert!(card.detail.as_deref().is_some_and(|detail| {
+        detail.contains("authorizer") && detail.contains("1 allowed and 1 denied")
+    }));
+    assert!(
+        card.expand_selection(&card.selected)
+            .expect("initial selection")
+            .is_superset(&["m1".to_string(), "m2".to_string()].into_iter().collect())
+    );
+}
+
+#[tokio::test]
+async fn modification_authorization_rejects_a_malformed_tree_answer() {
+    let interaction = Arc::new(ScriptedInteraction {
+        answer: serde_json::json!({"selected": ["missing"]}),
+        seen: std::sync::Mutex::new(None),
+    });
+    let services = ExtensionServices::new(
+        factory(),
+        config(),
+        ModelSelection::new("mock", "m"),
+        Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        Some(Arc::new(StaticWritePolicy::default())),
+        test_cwd(),
+    )
+    .with_interaction(Some(interaction));
+    let decisions = services
+        .authorize_modifications("authorizer", vec!["ask.txt".to_string()])
+        .await
+        .expect("a malformed answer denies rather than failing the service");
+    assert_eq!(
+        decisions,
+        vec![ModificationDecision::Deny {
+            reason: Some("approval is required (not approved)".to_string()),
+        }]
+    );
 }
 
 #[tokio::test]

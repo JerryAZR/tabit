@@ -197,6 +197,96 @@ fn tree_select_round_trips_the_forest_and_range_selection() {
 }
 
 #[test]
+fn tree_select_expands_a_group_to_descendant_leaves() {
+    let expanded = tree_card()
+        .expand_selection(&["src".to_string()])
+        .expect("expand group");
+    assert_eq!(
+        expanded,
+        std::collections::HashSet::from(["src-main".to_string(), "src-lib".to_string()])
+    );
+}
+
+#[test]
+fn tree_select_expands_ranges_across_multiple_roots() {
+    let expanded = tree_card()
+        .expand_selection(&["src-lib".to_string(), "readme".to_string()])
+        .expect("expand ranges in separate roots");
+    assert_eq!(
+        expanded,
+        std::collections::HashSet::from(["src-lib".to_string(), "readme".to_string()])
+    );
+}
+
+#[test]
+fn tree_select_expansion_unions_nested_and_overlapping_ranges() {
+    let card = TreeSelectCard {
+        title: "Nested tree".to_string(),
+        detail: None,
+        roots: vec![TreeNode::Group {
+            id: "root".to_string(),
+            label: "root".to_string(),
+            detail: None,
+            children: vec![
+                TreeNode::Leaf {
+                    id: "a".to_string(),
+                    label: "a".to_string(),
+                    detail: None,
+                },
+                TreeNode::Group {
+                    id: "nested".to_string(),
+                    label: "nested".to_string(),
+                    detail: None,
+                    children: vec![
+                        TreeNode::Leaf {
+                            id: "b".to_string(),
+                            label: "b".to_string(),
+                            detail: None,
+                        },
+                        TreeNode::Leaf {
+                            id: "c".to_string(),
+                            label: "c".to_string(),
+                            detail: None,
+                        },
+                    ],
+                },
+            ],
+        }],
+        selected: Vec::new(),
+    };
+    let selected = [
+        "root".to_string(),
+        "nested".to_string(),
+        "b".to_string(),
+        "b".to_string(),
+    ];
+    let expanded = card
+        .expand_selection(&selected)
+        .expect("expand overlapping ranges");
+    assert_eq!(
+        expanded,
+        std::collections::HashSet::from(["a".to_string(), "b".to_string(), "c".to_string()])
+    );
+}
+
+#[test]
+fn tree_select_expands_empty_input_to_an_empty_set() {
+    let expanded = tree_card()
+        .expand_selection(&[])
+        .expect("expand empty selection");
+    assert!(expanded.is_empty());
+}
+
+#[test]
+fn tree_select_expansion_rejects_unknown_ids() {
+    let selected = ["src-main".to_string(), "missing".to_string()];
+    let error = tree_card()
+        .expand_selection(&selected)
+        .expect_err("unknown ids must not be dropped");
+    assert_eq!(error, "selected id `missing` does not name a tree node");
+}
+
+#[test]
 fn tree_select_rejects_invalid_structure_and_references() {
     let mut empty_roots = tree_card();
     empty_roots.roots.clear();

@@ -707,13 +707,17 @@ host service, not general nested tool execution.
 The policy is the composition's existing **write-path resolver**, shared
 with direct tool gates rather than reimplemented by the extension. It is
 not the generic tool-call `HookStack` and is not a new custom-policy
-extension point. Static allow/deny verdicts apply per path. Until the
-batch approval UI lands, an `ask` verdict resolves to deny with an
-explicit batch-approval-unavailable reason; a raw `ask` never crosses
-the service boundary. `[gate].enabled = false` installs an explicit
-allow-all resolver, matching direct tools. A service error authorizes
-nothing, and each request covers one change set without creating a
-durable grant.
+extension point. Static allow/deny verdicts apply per path. With an
+approval channel, the `ask` subset arrives as a `native:tree_select`
+card (frontend protocol v29) with all ask paths initially selected:
+selected leaves become allow, unselected leaves deny, and malformed or
+dismissed answers deny the unconfirmed paths. Static decisions are not
+selectable entries. Without an approval channel, `ask` resolves to deny
+with an explicit batch-approval-unavailable reason; a raw `ask` never
+crosses the service boundary. `[gate].enabled = false` installs an
+explicit allow-all resolver, matching direct tools. A service error
+authorizes nothing, and each request covers one change set without
+creating a durable grant.
 
 **Shipped**: the envelope is `service_request { request_id,
 call_id, verb, …payload }` in / `service_response { request_id,

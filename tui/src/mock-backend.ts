@@ -7,9 +7,9 @@
  * --scenario X`) so the TUI-side tests exercise the real spawn/pipe/Ctrl+C
  * shape, not an in-process shortcut.
  *
- * Scenarios: basic | tools | subagent | steer | ask | tree_select | replay |
- * crash | gallery. Every scenario also honors abort, interaction_response, and
- * stdin-close.
+ * Scenarios: basic | tools | subagent | steer | ask | tree_select | authorize |
+ * replay | crash | gallery. Every scenario also honors abort,
+ * interaction_response, and stdin-close.
  * The subagent scenario ends with the child's v23 `session_closed` (the
  * pool kill, delayed). `continue` answers with a bare turn — no
  * `user_message` (the wire's "nothing new" shape), a no-op when the
@@ -348,6 +348,118 @@ async function treeSelectRun(session: string): Promise<void> {
 	const answer = (await waitForResponse(session, request)) as { selected?: string[] } | undefined;
 	const selected = answer?.selected?.join(", ") || "nothing";
 	await runTurnTail(session, turn, `Selected ranges: ${selected}. `);
+	emitEvent(session, {
+		type: "run_finished",
+		output: "done",
+		durable: true,
+		started_at_ms: runStartedAt,
+		completed_at_ms: ts(),
+	});
+	running = false;
+}
+
+type MockTreeNode =
+	| { kind: "leaf"; id: string; label: string; detail?: string }
+	| { kind: "group"; id: string; label: string; detail?: string; children: MockTreeNode[] };
+
+const AUTHORIZE_ASK_ROOTS: MockTreeNode[] = [
+	{
+		kind: "group",
+		id: "git",
+		label: ".git/",
+		detail: "2 modification requests",
+		children: [
+			{ kind: "leaf", id: ".git/config", label: "config", detail: "repository settings require approval" },
+			{ kind: "leaf", id: ".git/HEAD", label: "HEAD", detail: "branch state requires approval" },
+		],
+	},
+	{
+		kind: "group",
+		id: "home-config",
+		label: "~/.config/tabit/",
+		detail: "1 modification request",
+		children: [
+			{ kind: "leaf", id: "~/.config/tabit/config.toml", label: "config.toml", detail: "home configuration requires approval" },
+		],
+	},
+];
+
+const AUTHORIZE_STATIC_ALLOW = "README.md";
+const AUTHORIZE_STATIC_DENY = process.platform === "win32" ? "C:/Windows/system32/tabit-mock.conf" : "/etc/tabit-mock.conf";
+const AUTHORIZE_ASK_PATHS = AUTHORIZE_ASK_ROOTS.flatMap(function leaves(node: MockTreeNode): string[] {
+	return node.kind === "leaf" ? [node.id] : node.children.flatMap(leaves);
+});
+
+/** Expand the frontend's compressed leaf/group ranges exactly as the core's
+ *  tree-select template does. Static policy paths are deliberately absent
+ *  from this tree: they are decisions, not approval choices. */
+function expandAuthorizeRanges(ranges: string[]): Set<string> {
+	const selected = new Set<string>();
+	const visit = (node: MockTreeNode): string[] =>
+		node.kind === "leaf" ? [node.id] : node.children.flatMap(visit);
+	const allRanges = new Map<string, string[]>();
+	for (const root of AUTHORIZE_ASK_ROOTS) {
+		const index = (node: MockTreeNode): void => {
+			allRanges.set(node.id, visit(node));
+			if (node.kind === "group") node.children.forEach(index);
+		};
+		index(root);
+	}
+	for (const range of ranges) {
+		const leaves = allRanges.get(range);
+		if (leaves === undefined) throw new Error(`authorize answer named an unknown range: ${range}`);
+		for (const leaf of leaves) selected.add(leaf);
+	}
+	return selected;
+}
+
+function authorizeReport(answer: unknown): string {
+	const ranges = (answer as { selected?: unknown } | undefined)?.selected;
+	if (!Array.isArray(ranges) || !ranges.every(range => typeof range === "string")) {
+		throw new Error("authorize answer must contain a selected string array");
+	}
+	const selected = expandAuthorizeRanges(ranges);
+	const allowed = AUTHORIZE_ASK_PATHS.filter(path => selected.has(path));
+	const denied = AUTHORIZE_ASK_PATHS.filter(path => !selected.has(path));
+	return [
+		"Authorization result for mock extension `release`:",
+		"",
+		"Allowed:",
+		`- ${AUTHORIZE_STATIC_ALLOW} (static allow)`,
+		...allowed.map(path => `- ${path} (selected)`),
+		"",
+		"Denied:",
+		`- ${AUTHORIZE_STATIC_DENY} (static deny)`,
+		...denied.map(path => `- ${path} (not selected)`),
+		"",
+	].join("\n");
+}
+
+/** A complete modification-authorization exhibit without the Rust service:
+ *  README.md is statically allowed and an outside-workspace file statically
+ *  denied. The actual ask categories — .git metadata and home configuration
+ *  — arrive preselected as the two group ranges the real core sends. */
+async function authorizeRun(session: string): Promise<void> {
+	runStartedAt = ts();
+	emitEvent(session, { type: "user_message", text: "request a modification batch", entry_id: nextId("entry-") });
+	const turn = nextId("turn-");
+	emitEvent(session, { type: "turn_started", id: turn, started_at_ms: ts() });
+	const request = nextId("ask-");
+	emitEvent(session, {
+		type: "interaction_request",
+		id: request,
+		ui_type: "native:tree_select",
+		payload: {
+			title: "Approve modifications",
+			detail:
+				"Mock extension: release · static policy: 1 allowed path, 1 denied path\n" +
+				`${AUTHORIZE_STATIC_ALLOW} allowed; ${AUTHORIZE_STATIC_DENY} denied (static paths are not listed)`,
+			roots: AUTHORIZE_ASK_ROOTS,
+			selected: ["git", "home-config"],
+		},
+	});
+	const answer = await waitForResponse(session, request);
+	await runTurnTail(session, turn, authorizeReport(answer));
 	emitEvent(session, {
 		type: "run_finished",
 		output: "done",
@@ -770,6 +882,7 @@ stdin.on("line", line => {
 						steer: steerRun,
 						ask: askRun,
 						tree_select: treeSelectRun,
+						authorize: authorizeRun,
 						crash: basicRun,
 					}[scenario] ?? basicRun;
 				starter(String(frame.session)).catch(err => {

@@ -74,6 +74,7 @@ mod endpoint;
 mod error;
 mod interaction;
 mod model;
+mod modification;
 mod notice;
 mod parser;
 mod prompt;

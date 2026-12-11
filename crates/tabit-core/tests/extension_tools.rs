@@ -1001,6 +1001,7 @@ fn run_authorization(
     stage: &Stage,
     marker: &str,
     arguments: serde_json::Value,
+    selected: Option<&[&str]>,
 ) -> Vec<serde_json::Value> {
     let count = arguments["paths"].as_array().expect("path array").len();
     let report = format!("EXT-AUTHORIZED:{count}");
@@ -1017,7 +1018,7 @@ fn run_authorization(
     let mut backend = spawn_backend(stage, &[]);
     let (session, _catalog, _skills) = handshake(&mut backend);
     backend.send(&to_wire_line(&SessionCommand::Message {
-        session,
+        session: session.clone(),
         text: marker.to_string(),
         origin: MessageOrigin::Human,
     }));
@@ -1041,8 +1042,23 @@ fn run_authorization(
                             .clone(),
                     );
                 }
-                SessionEvent::InteractionRequest { .. } => {
-                    panic!("the no-batch-UI slice denies ask paths without opening a card")
+                SessionEvent::InteractionRequest {
+                    id,
+                    ui_type,
+                    payload,
+                    ..
+                } => {
+                    let selected = selected.expect("an approval card was not expected");
+                    assert_eq!(ui_type, "native:tree_select");
+                    let card: tabit_protocol::templates::TreeSelectCard =
+                        serde_json::from_value(payload).expect("tree-select payload");
+                    card.validate().expect("valid approval tree");
+                    assert!(!card.selected.is_empty(), "ask paths start selected");
+                    backend.send(&to_wire_line(&SessionCommand::InteractionResponse {
+                        session: Some(session.clone()),
+                        id,
+                        payload: serde_json::json!({"selected": selected}),
+                    }));
                 }
                 SessionEvent::RunFinished { output, .. } => {
                     assert_eq!(output, "all done");
@@ -1075,22 +1091,25 @@ fn modification_authorization_round_trips_through_the_session() {
             "paths": [
                 "relative-allowed.txt",
                 format!("{}/.git/config", stage.work.display()),
+                format!("{}/.git/HEAD", stage.work.display()),
                 outside,
             ]
         }),
+        Some(&["m1"]),
     );
-    assert_eq!(decisions.len(), 3);
+    assert_eq!(decisions.len(), 4);
     assert_eq!(decisions[0]["decision"], "allow");
-    assert_eq!(decisions[1]["decision"], "deny");
-    assert!(
-        decisions[1]["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("batch approval is not available")),
-        "{decisions:?}"
-    );
-    assert_eq!(decisions[2]["decision"], "deny");
+    assert_eq!(decisions[1]["decision"], "allow", "the selected ask path");
+    assert_eq!(decisions[2]["decision"], "deny", "the unselected ask path");
     assert!(
         decisions[2]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("not approved")),
+        "{decisions:?}"
+    );
+    assert_eq!(decisions[3]["decision"], "deny");
+    assert!(
+        decisions[3]["reason"]
             .as_str()
             .is_some_and(|reason| reason.contains("Writing outside allowed locations")),
         "{decisions:?}"
@@ -1113,6 +1132,7 @@ fn modification_authorization_honors_the_disabled_gate() {
         &stage,
         "authorize-disabled-91e2",
         serde_json::json!({"paths": [outside]}),
+        None,
     );
     assert_eq!(
         decisions.as_slice(),

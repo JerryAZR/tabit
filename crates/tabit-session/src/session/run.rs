@@ -322,8 +322,9 @@ impl Session {
         // The session identity, per run: process-level hook forwarders
         // (extension policies) read it per event to scope their state.
         tool_context.insert(tabit_engine::tool::SessionTag(self.id.as_str().into()));
-        if let Some(hub) = &self.interaction {
-            tool_context.insert(hub.capability());
+        let interaction = self.interaction.as_ref().map(|hub| hub.capability());
+        if let Some(interaction) = &interaction {
+            tool_context.insert(interaction.clone());
         }
         // The host-service capability extension envelopes dispatch to:
         // `model_prompt`, billed through this session's ledger under
@@ -332,14 +333,17 @@ impl Session {
         // Snapshotted at open like every per-run capability (the pair
         // under one lock — a world refresh must not tear it).
         let (world_config, world_factory) = self.world_snapshot();
-        tool_context.insert(std::sync::Arc::new(crate::services::ExtensionServices::new(
-            world_factory,
-            world_config,
-            selection.clone(),
-            self.ledger.clone(),
-            self.write_policy.clone(),
-            self.cwd.clone(),
-        ))
+        tool_context.insert(std::sync::Arc::new(
+            crate::services::ExtensionServices::new(
+                world_factory,
+                world_config,
+                selection.clone(),
+                self.ledger.clone(),
+                self.write_policy.clone(),
+                self.cwd.clone(),
+            )
+            .with_interaction(interaction),
+        )
             as std::sync::Arc<dyn tabit_engine::tool::services::HostServices>);
         // Subagent support, when mounted: the per-run capability is the
         // parts, the session's pool, plus THIS parent's identity,

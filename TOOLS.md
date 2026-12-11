@@ -191,9 +191,12 @@ The same write-path resolver also serves extension
 `authorize_modifications` requests (extension protocol v7). Direct tool
 gates keep their existing whole-call aggregation; extension batches
 receive one decision per requested location. Static allow/deny applies
-per path, while the current no-batch-UI slice denies `ask` paths with an
-explicit reason. Relative paths resolve against the session cwd, and a
-disabled gate is an explicit allow-all policy in both paths.
+per path. With an approval channel, the ask subset uses
+`native:tree_select`: all ask paths start selected, selected paths
+become allow, and unselected or malformed-answer paths deny. Without
+one, ask paths deny with an explicit reason. Relative paths resolve
+against the session cwd, and a disabled gate is an explicit allow-all
+policy in both paths.
 
 `ui_type` namespaces: `native:*` renders in every conforming
 frontend; `ext:<id>:*` types arrive with extensions. Unknown types:
