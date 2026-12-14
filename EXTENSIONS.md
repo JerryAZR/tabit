@@ -74,12 +74,15 @@ fn main() {
 ```
 
 Bodies are futures (asks await natively; `ctx.cancelled()` polls the
-leash — "Tool cancellation crosses the pipe" below). The SDK bins
-are the full worked set: `echo-ext` (tools + asks + watches),
-`shadow-ext` (shadows a core tool — the `replaces_core` report),
-the `clash-a-ext`/`clash-b-ext` pair (the newcomer-refused
-conflict), `autotitle-ext` (model_prompt), `lmstudio-ext` (a
-provider relay), `child-ext` (owned subagent children).
+leash and `ctx.cancellation_token()` exposes it for async races and
+blocking work — "Tool cancellation crosses the pipe" below). The SDK
+bins are the full worked set: `echo-ext` (tools + asks + watches +
+the workspace/package cwd distinction), `shadow-ext` (shadows a core
+tool — the `replaces_core` report), the `clash-a-ext`/`clash-b-ext`
+pair (the newcomer-refused conflict), `autotitle-ext` (model_prompt),
+and `child-ext` (owned subagent children). The separately packaged
+`tabit-ext-lmstudio` crate owns the provider-relay example and its
+HTTP dependencies; SDK consumers do not inherit them.
 
 **From scratch (any language).** The pipe is JSONL on your stdio and
 six laws:
@@ -90,7 +93,10 @@ six laws:
    (JSON Schema), `hooks` name declared hook points, `watch` names
    watched event tags. What you report is what you serve.
 2. The host answers with `host_facts` (`core_path`, `cwd`); there is
-   no other handshake.
+   no other handshake. The SDK exposes the backend workspace as
+   `Ctx::cwd()`. The extension process's own cwd is its package root:
+   use `std::env::current_dir()` for packaged resources, never as a
+   fallback for the workspace.
 3. The frontend grammar rides the pipe flat ("The wire" below):
    tool calls ride the tool lane, your events and asks cross as
    stamped frames, hook consults and results ride the hook lane.
@@ -330,8 +336,11 @@ anything the guest emitted before it lands (a mismatched guest's
 earlier lines are the loser's noise); only then does the host send
 `host_facts`, carrying `core_path` (the running backend's own
 executable — the host IS the binary, so an owned-session spawner
-never resolves anything) and `cwd`. No ack exists: the report IS the
-registration.
+never resolves anything) and `cwd` (the backend workspace, exposed by
+the SDK as `Ctx::cwd()`). No ack exists: the report IS the
+registration. The extension process itself starts in its package
+root, so package-relative resources and workspace file operations
+have independent, explicit bases.
 
 The service envelope's ask (verb zero) is **deleted** (extension
 protocol v3): an extension that can emit an `interaction_request`
@@ -641,8 +650,9 @@ the port. Fragments are **merged at config load** (the boot scans the
 enabled packages' directories — one scan shared with launch and the
 skills mounts, so the consumers cannot disagree) — never copied into
 the user's file; user config wins on id collision; uninstall removes
-the provider by removing the directory. The example is shipped:
-`lmstudio-ext`, a relay speaking **LM Studio's native REST API**
+the provider by removing the directory. The example is shipped in
+`crates/tabit-ext-lmstudio` as `lmstudio-ext`, a relay speaking
+**LM Studio's native REST API**
 upstream (deliberately not LM Studio's OpenAI-compat endpoint — the
 API nothing else in tabit speaks) behind its fragment, complete-only
 upstream with the relay synthesizing the SSE stream, e2e-proven
@@ -735,7 +745,10 @@ lands on stderr until a session-title surface exists). The run-end hook
 point it ultimately wants is its own slice with the ENGINE.md amendment
 pause points require. `authorize_modifications` is exposed in the SDK as
 `Ctx::authorize_modifications` and is restricted to tool/hook-correlated
-contexts.
+contexts. Cancelling the invocation abandons the guest's service wait
+and discards the held request id; a late response is a tolerated miss,
+never an approval. This releases the guest only — it does not claim to
+cancel an operation already running in the host.
 
 ## Interaction is the standard UI-event model (2026-08)
 
@@ -898,14 +911,16 @@ them: the proxy carries the run's token, and firing it sends
 `cancel { call_id }` down the pipe, removes the pending entry, and
 fails the call (a hook resolves fail-open — the neutral decision —
 by the absence ruling). **The guest owns how**: long-running bodies
-poll `Ctx::cancelled()` between units of work and stop —
-kill the sandbox, close the stream, stop billing; a body that never
-checks finishes into the void, exactly as a core body that ignores
-its token. Racing results are unknown ids (tolerated, dropped);
-racing asks answer dismissed (their pending entry is gone — fail
-closed, the same shape as the run's own retraction). The frame is a
-host-side addition (no version bump); the lane survives a cancel —
-one aborted call must not cost the extension.
+poll `Ctx::cancelled()` between units of work or race phases with
+`Ctx::cancellation_token().cancelled()` and stop — kill the sandbox,
+close the stream, stop billing; a body that never checks finishes
+into the void, exactly as a core body that ignores its token. Service
+waits abandon on the same token and discard their held request id;
+late replies are unknown ids (tolerated, dropped). Racing asks answer
+dismissed (their pending entry is gone — fail closed, the same shape
+as the run's own retraction). The frame is a host-side addition (no
+version bump); the lane survives a cancel — one aborted call must not
+cost the extension.
 
 Extension tools remain drop-safe under the core contract (the
 detached proxy's token-select is the pipe's translation of it, not a
@@ -916,9 +931,10 @@ result-delta lane and no post-cancel delivery — firing the token
 removes the pending entry and fails the call, so whatever the body
 returns after a cancel is a racing result the host drops. The honest
 long-running recipe is final-report-only: poll `Ctx::cancelled()`
-between units of work; on a flip, stop the work (kill the sandbox,
-close the stream, stop billing) and return — the model sees the
-cancellation failure, not a partial report. What already completed
+between units of work or await the public cancellation token; on a
+flip, stop the work (kill the sandbox, close the stream, stop
+billing) and return — the model sees the cancellation failure, not a
+partial report. What already completed
 survives only where the body itself put it (the extension's own
 files are free to hold it); a later invocation is the retrieval
 path.

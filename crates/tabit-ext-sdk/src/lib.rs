@@ -12,8 +12,10 @@
 //! `CancellationToken` — the wire's own leash primitive, the same
 //! type the session's tools and the shared child recipe ride (owner
 //! ruling, the root fix: no per-guest cancellation vocabulary of its
-//! own). [`Ctx::cancelled`] is the cooperative poll over it; an
-//! owned child takes it as its abort leash. Every invocation runs
+//! own). [`Ctx::cancelled`] is the cooperative poll over it;
+//! [`Ctx::cancellation_token`] exposes the same token for async races
+//! and blocking work, and an owned child takes it as its abort leash.
+//! Every invocation runs
 //! on its own task, so tools and hooks execute concurrently and a
 //! blocked body cannot stall the pipe.
 //!
@@ -354,8 +356,9 @@ impl Ctx {
     /// This invocation's cancellation token — the wire's leash
     /// primitive, the same type the shared child recipe takes (an
     /// owned child rides it as its abort leash; there is nothing to
-    /// bridge).
-    pub(crate) fn cancellation(&self) -> CancellationToken {
+    /// bridge). Clone it into blocking work or a subprocess supervisor,
+    /// or await [`CancellationToken::cancelled`] to race an async phase.
+    pub fn cancellation_token(&self) -> CancellationToken {
         self.token.clone()
     }
 
@@ -370,6 +373,19 @@ impl Ctx {
             .clone()
             .filter(|path| !path.is_empty())
             .ok_or_else(|| "the host named no core_path at the handshake".to_string())
+    }
+
+    /// The backend's workspace directory, supplied by `host_facts.cwd`.
+    /// This is distinct from the extension process's current directory,
+    /// which is its package root and the base for packaged resources.
+    /// Missing host facts are an error, never a reason to operate on the
+    /// package instead of the user's workspace.
+    pub fn cwd(&self) -> Result<std::path::PathBuf, String> {
+        sdk_lock(&self.shared.cwd)
+            .clone()
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| "the host named no cwd at the handshake".to_string())
     }
 }
 
@@ -387,8 +403,8 @@ impl Ctx {
     }
 
     /// Await this invocation's cancellation, if it ever comes — the
-    /// ask's resolve-or-cancel race and any body that prefers
-    /// `await` over poll.
+    /// ask's and service request's resolve-or-cancel races. Consumers
+    /// that need the same wake use [`Ctx::cancellation_token`].
     async fn cancelled_wake(&self) {
         self.token.cancelled().await;
     }
@@ -543,9 +559,11 @@ impl Ctx {
     }
 
     /// The service envelope's shared request lifecycle: correlation,
-    /// mint, hold, write, and await. Deliberately no cancellation race
-    /// here — this preserves `complete`'s existing lifecycle for both
-    /// verbs.
+    /// mint, hold, write, and await. Cancellation abandons the guest's
+    /// wait and discards the held id; a late response is then the usual
+    /// tolerated miss. This does not cancel an operation already running
+    /// in the host — it releases this invocation without manufacturing a
+    /// result.
     async fn service_request(
         &self,
         verb: ServiceVerb,
@@ -554,6 +572,9 @@ impl Ctx {
         let Some(call_id) = &self.correlation else {
             return Err(correlation_error.to_string());
         };
+        if self.cancelled() {
+            return Err("the invocation was cancelled".to_string());
+        }
         let id = uuid::Uuid::now_v7().to_string();
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<ServiceReply>();
         let owner = call_id.clone();
@@ -573,9 +594,14 @@ impl Ctx {
             self.shared.node.discard(&id);
             return Err("the host closed the pipe".to_string());
         }
-        let reply = reply_rx
-            .await
-            .map_err(|_| "the host closed the pipe".to_string())?;
+        let reply = tokio::select! {
+            biased;
+            _ = self.cancelled_wake() => {
+                self.shared.node.discard(&id);
+                return Err("the invocation was cancelled".to_string());
+            }
+            reply = reply_rx => reply.map_err(|_| "the host closed the pipe".to_string())?,
+        };
         match reply.error {
             Some(message) => Err(message),
             None => Ok(reply.result.unwrap_or_else(|| json!({}))),
@@ -668,6 +694,9 @@ struct Shared {
     /// The host's own executable (the `host_facts` frame's
     /// `core_path`) — owned children spawn it.
     core_path: Mutex<Option<String>>,
+    /// The backend's workspace directory (the `host_facts` frame's
+    /// `cwd`) — the base for workspace operations, not package resources.
+    cwd: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -741,6 +770,7 @@ pub fn serve(extension: Extension) -> ! {
             pipe: pipe_tx,
             tokens: Mutex::new(std::collections::HashMap::new()),
             core_path: Mutex::new(None),
+            cwd: Mutex::new(None),
         });
 
         // The self-report — this extension's FIRST line on the
@@ -749,7 +779,8 @@ pub fn serve(extension: Extension) -> ! {
         // incompatible guest). The host's facts (`core_path`, `cwd`)
         // arrive later as `host_facts`, whenever the host sends them —
         // the core's own executable is the owned-children spawner's
-        // path, and it lands in `core_path` then.
+        // path, and the backend's workspace directory is the general
+        // extension's workspace base; both land in the shared facts then.
         let report = ExtFrame::Report {
             protocol_version: EXTENSION_PROTOCOL_VERSION,
             tools: tools
@@ -975,10 +1006,12 @@ fn dispatch_line(
                     | tabit_wire::node::AnswerOutcome::Missed => {}
                 }
             }
-            HostFrame::HostFacts { core_path, .. } => {
+            HostFrame::HostFacts { core_path, cwd } => {
                 // The host's facts, after our report cleared its
-                // check: the owned-children spawner's path.
+                // check: the owned-children spawner's path and the
+                // backend's workspace directory.
                 *sdk_lock(&shared.core_path) = Some(core_path);
+                *sdk_lock(&shared.cwd) = Some(cwd);
             }
         }
         return;
@@ -1242,6 +1275,7 @@ pub(crate) mod tests {
             pipe: pipe_tx,
             tokens: Mutex::new(std::collections::HashMap::new()),
             core_path: Mutex::new(None),
+            cwd: Mutex::new(None),
         })
     }
 
@@ -1250,8 +1284,8 @@ pub(crate) mod tests {
     /// the host's Cancel frame, the cooperative poll reads it, and a
     /// child built from that Ctx would ride it as its abort leash —
     /// the same primitive the session's tools pass, nothing bridged.
-    #[test]
-    fn the_cancel_frame_fires_the_invocations_token() {
+    #[tokio::test]
+    async fn the_cancel_frame_fires_the_invocations_token() {
         let shared = shared();
         let token = tokio_util::sync::CancellationToken::new();
         sdk_lock(&shared.tokens).insert("call-7".to_string(), token.clone());
@@ -1273,6 +1307,11 @@ pub(crate) mod tests {
             &Arc::new(Vec::new()),
         );
         assert!(ctx.cancelled(), "the token fired and the poll reads it");
+        let public_token = ctx.cancellation_token();
+        assert!(public_token.is_cancelled());
+        tokio::time::timeout(std::time::Duration::from_secs(1), public_token.cancelled())
+            .await
+            .expect("the public token wakes cancellation waiters");
 
         // An unknown id is the tolerated no-op — the race's loser.
         dispatch_line(
@@ -1283,6 +1322,35 @@ pub(crate) mod tests {
             .expect("the cancel line serializes"),
             &Arc::new(Vec::new()),
             &Arc::new(Vec::new()),
+        );
+    }
+
+    #[test]
+    fn host_facts_supply_the_workspace_without_changing_the_package_root() {
+        let shared = shared();
+        let ctx = Ctx::watch_context(shared.clone());
+        assert!(
+            ctx.cwd()
+                .expect_err("missing facts are not a package-root fallback")
+                .contains("no cwd")
+        );
+        dispatch_line(
+            &shared,
+            &serde_json::to_string(&HostFrame::HostFacts {
+                core_path: "C:/tools/tabit-core.exe".to_string(),
+                cwd: "D:/work/project".to_string(),
+            })
+            .expect("host facts serialize"),
+            &Arc::new(Vec::new()),
+            &Arc::new(Vec::new()),
+        );
+        assert_eq!(
+            ctx.cwd().expect("workspace cwd"),
+            std::path::PathBuf::from("D:/work/project")
+        );
+        assert_eq!(
+            ctx.core_path().expect("core executable"),
+            "C:/tools/tabit-core.exe"
         );
     }
 
@@ -1444,6 +1512,7 @@ pub(crate) mod tests {
             pipe: pipe_tx,
             tokens: Mutex::new(std::collections::HashMap::new()),
             core_path: Mutex::new(None),
+            cwd: Mutex::new(None),
         });
         let heard = Arc::new(AtomicUsize::new(0));
         let poll = heard.clone();
@@ -1522,6 +1591,7 @@ pub(crate) mod tests {
             pipe: pipe_tx,
             tokens: Mutex::new(std::collections::HashMap::new()),
             core_path: Mutex::new(None),
+            cwd: Mutex::new(None),
         });
         mount_card_surface(&node, &shared, Arc::new(Vec::new()));
 
@@ -1605,6 +1675,7 @@ pub(crate) mod tests {
             pipe: pipe_tx,
             tokens: Mutex::new(std::collections::HashMap::new()),
             core_path: Mutex::new(None),
+            cwd: Mutex::new(None),
         });
         mount_card_surface(&node, &shared, Arc::new(Vec::new()));
 
@@ -1664,6 +1735,7 @@ pub(crate) mod tests {
             pipe: pipe_tx,
             tokens: Mutex::new(std::collections::HashMap::new()),
             core_path: Mutex::new(None),
+            cwd: Mutex::new(None),
         });
         let heard = Arc::new(AtomicUsize::new(0));
         let poll = heard.clone();
@@ -1738,6 +1810,7 @@ pub(crate) mod tests {
                 pipe: pipe_tx,
                 tokens: Mutex::new(std::collections::HashMap::new()),
                 core_path: Mutex::new(None),
+                cwd: Mutex::new(None),
             }),
             pipe_rx,
         )
@@ -1903,6 +1976,102 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn cancellation_abandons_an_authorization_wait_without_accepting_a_late_answer() {
+        let (shared, mut pipe_rx) = shared_with_pipe();
+        let token = CancellationToken::new();
+        let ctx = Ctx {
+            correlation: Some("call-auth".to_string()),
+            token: token.clone(),
+            shared: shared.clone(),
+        };
+        let pending = ctx.authorize_modifications(vec!["src/lib.rs".to_string()]);
+        let answer = async {
+            let line = next_pipe_line(&mut pipe_rx).await;
+            let request_id = match serde_json::from_str::<ExtFrame>(&line).expect("request frame") {
+                ExtFrame::ServiceRequest { request_id, .. } => request_id,
+                _ => panic!("authorization emitted the wrong frame: {line}"),
+            };
+            // Make cancellation and the reply ready together. The
+            // service wait's cancellation-first bias must win.
+            token.cancel();
+            dispatch_line(
+                &shared,
+                &serde_json::to_string(&HostFrame::ServiceResponse {
+                    request_id,
+                    result: Some(json!({"decisions": [{"decision": "allow"}]})),
+                    error: None,
+                })
+                .expect("response serializes"),
+                &Arc::new(Vec::new()),
+                &Arc::new(Vec::new()),
+            );
+        };
+        let (result, ()) = tokio::join!(pending, answer);
+        assert!(
+            result
+                .expect_err("cancellation wins over the simultaneous allow")
+                .contains("cancelled")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_already_cancelled_authorization_never_crosses_the_pipe() {
+        let (shared, mut pipe_rx) = shared_with_pipe();
+        let token = CancellationToken::new();
+        token.cancel();
+        let error = Ctx {
+            correlation: Some("call-auth".to_string()),
+            token,
+            shared,
+        }
+        .authorize_modifications(vec!["src/lib.rs".to_string()])
+        .await
+        .expect_err("a pre-cancelled invocation cannot authorize");
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(
+            pipe_rx.try_recv().is_err(),
+            "the cancelled request never crossed the pipe"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_late_response_to_a_cancelled_authorization_is_a_definite_miss() {
+        let (shared, mut pipe_rx) = shared_with_pipe();
+        let token = CancellationToken::new();
+        let ctx = Ctx {
+            correlation: Some("call-auth".to_string()),
+            token: token.clone(),
+            shared: shared.clone(),
+        };
+        let pending = tokio::spawn(async move {
+            ctx.authorize_modifications(vec!["src/lib.rs".to_string()])
+                .await
+        });
+        let line = next_pipe_line(&mut pipe_rx).await;
+        let request_id = match serde_json::from_str::<ExtFrame>(&line).expect("request frame") {
+            ExtFrame::ServiceRequest { request_id, .. } => request_id,
+            _ => panic!("authorization emitted the wrong frame: {line}"),
+        };
+        token.cancel();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), pending)
+            .await
+            .expect("cancellation releases the guest wait")
+            .expect("authorization task joins");
+        let outcome = shared.node.answer(
+            &request_id,
+            KIND_SERVICE_RESPONSE,
+            Box::new(ServiceReply {
+                result: Some(json!({"decisions": [{"decision": "allow"}]})),
+                error: None,
+            }),
+        );
+        assert!(
+            matches!(outcome, tabit_wire::node::AnswerOutcome::Missed),
+            "the cancelled request was discarded before the late allow"
+        );
+    }
+
     /// A call for an undeclared tool answers its error over the pipe
     /// and leaves no token behind — the host/extension drift shape a
     /// plain name typo reaches.
@@ -2003,6 +2172,7 @@ pub(crate) mod tests {
             pipe: pipe_tx,
             tokens: Mutex::new(std::collections::HashMap::new()),
             core_path: Mutex::new(None),
+            cwd: Mutex::new(None),
         });
         let answered = Arc::new(AtomicUsize::new(0));
         let poll = answered.clone();

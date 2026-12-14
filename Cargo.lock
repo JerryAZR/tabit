@@ -3077,11 +3077,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tabit-ext-lmstudio"
+version = "0.3.2"
+dependencies = [
+ "reqwest",
+ "serde_json",
+ "tabit-ext-sdk",
+ "tiny_http",
+]
+
+[[package]]
 name = "tabit-ext-sdk"
 version = "0.3.2"
 dependencies = [
  "futures",
- "reqwest",
  "serde",
  "serde_json",
  "tabit-engine",
@@ -3089,7 +3098,6 @@ dependencies = [
  "tabit-log",
  "tabit-protocol",
  "tabit-wire",
- "tiny_http",
  "tokio",
  "tokio-util",
  "uuid",

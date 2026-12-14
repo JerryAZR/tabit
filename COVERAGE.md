@@ -509,7 +509,7 @@ re-measures against known intent rather than discovering it.
   itself is the e2e suite's surface (`extension_tools.rs`, now 7
   tests: proxy run, shadow, gate, disable-negative, skills tables,
   relay happy + failure beat, unreachable upstream).
-- `lmstudio-ext` — e2e-covered through the real wire (happy path,
+- `tabit-ext-lmstudio` / `lmstudio-ext` — e2e-covered through the real wire (happy path,
   non-success upstream, unreachable upstream — the last asserted
   machine-agnostically, any `LM Studio`-named failure); residue: the
   relay's 404 unknown-path and 400 unreadable-body arms (an HTTP

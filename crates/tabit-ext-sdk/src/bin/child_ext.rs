@@ -36,8 +36,10 @@ fn main() {
                 schema_for!(["task"]),
                 |args, ctx| async move {
                     let task = args["task"].as_str().unwrap_or_default().to_string();
-                    let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-                    let mut spec = ctx.child(cwd)?;
+                    // Package resources resolve against the extension's
+                    // process cwd; the child belongs in the backend's
+                    // workspace, supplied separately by host_facts.
+                    let mut spec = ctx.child(ctx.cwd()?)?;
                     if let Some(model) = args["model"].as_str() {
                         let (provider, id) = model
                             .split_once('/')

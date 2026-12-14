@@ -42,10 +42,6 @@ path = "src/bin/autotitle.rs"
 name = "child-ext"
 path = "src/bin/child_ext.rs"
 
-[[bin]]
-name = "lmstudio-ext"
-path = "src/bin/lmstudio.rs"
-
 [dependencies]
 serde = { workspace = true }
 # The SDK is async (owner ruling 2026-09): bodies are futures, asks
@@ -61,14 +57,7 @@ tokio-util = { version = "0.7", default-features = false }
 # languages, the conformance tests keep crate and docs honest).
 tabit-ext = { path = "../tabit-ext", version = "0.3.2" }
 tabit-protocol = { path = "../tabit-protocol", version = "0.3.2" }
-# The relay example's HTTP halves: tiny_http serves the local
-# openai-completions wire (the small, battle-tested, sync server) and
-# reqwest's blocking client speaks LM Studio's native REST API
-# upstream. The lib surface uses neither — they exist for the example
-# bins, and leave with the template extraction (task 6).
-reqwest = { workspace = true, features = ["blocking", "json"] }
 serde_json = { workspace = true }
-tiny_http = { workspace = true }
 
 [dev-dependencies]
 futures = { workspace = true }

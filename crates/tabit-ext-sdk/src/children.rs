@@ -53,7 +53,7 @@ impl Child {
             .map_err(|error| format!("the child did not start: {error}"))?;
         Ok(Child {
             handle,
-            token: ctx.cancellation(),
+            token: ctx.cancellation_token(),
         })
     }
 

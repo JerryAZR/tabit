@@ -27,6 +27,21 @@ fn main() {
                 },
             ))
             .tool(tool(
+                "workspace",
+                "Report the backend workspace and extension package root.",
+                json!({"type": "object", "additionalProperties": false}),
+                |_args, ctx| async move {
+                    let package_root = std::env::current_dir().map_err(|error| {
+                        format!("cannot read the extension package cwd: {error}")
+                    })?;
+                    let workspace = ctx.cwd()?;
+                    Ok(Output::with_details(
+                        workspace.display().to_string(),
+                        json!({"package_root": package_root}),
+                    ))
+                },
+            ))
+            .tool(tool(
                 "ask",
                 "Ask the user a question and report their answer.",
                 schema_for!(["question"]),

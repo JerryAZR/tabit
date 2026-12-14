@@ -1,0 +1,23 @@
+[package]
+name = "tabit-ext-lmstudio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The LM Studio native-API provider relay extension example."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "lmstudio-ext"
+path = "src/main.rs"
+
+[dependencies]
+tabit-ext-sdk = { path = "../tabit-ext-sdk", version = "0.3.2" }
+# tiny_http serves the local openai-completions wire (the small,
+# battle-tested, sync server) and reqwest's blocking client speaks LM
+# Studio's native REST API upstream.
+reqwest = { workspace = true, features = ["blocking", "json"] }
+serde_json = { workspace = true }
+tiny_http = { workspace = true }

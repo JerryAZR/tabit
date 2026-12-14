@@ -53,9 +53,11 @@ fn test_dir(tag: &str) -> PathBuf {
 /// only. Search the test executable's ancestors because Cargo has
 /// placed test exes in both `<target>/<profile>/deps` and
 /// `<target>/<profile>/build/<crate>/out`. The file is whatever the
-/// last build left there: a filtered `cargo test -p tabit` does NOT
+/// last build left there: a filtered `cargo test -p tabit-core` does NOT
 /// rebuild other crates' bins, so after editing an extension example,
-/// build it (or run the full gate) before driving it from here.
+/// build its package first (for the relay:
+/// `cargo build -p tabit-ext-lmstudio --bin lmstudio-ext`) or run the
+/// full gate before driving it from here.
 fn workspace_bin(name: &str) -> PathBuf {
     let exe = std::env::current_exe().expect("current exe");
     let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);

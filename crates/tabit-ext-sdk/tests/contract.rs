@@ -230,7 +230,11 @@ async fn the_echo_example_declares_and_serves() {
     let reports = host.reports();
     let report = &reports[0];
     let names: Vec<&str> = report.tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, vec!["echo", "ask"], "the ack declared both tools");
+    assert_eq!(
+        names,
+        vec!["echo", "workspace", "ask"],
+        "the ack declared every tool"
+    );
 
     let handle = host.extension("echo").expect("installed");
     let result = handle
@@ -240,6 +244,39 @@ async fn the_echo_example_declares_and_serves() {
     assert_eq!(result.error, None);
     assert_eq!(result.report, "echo: hi");
     assert_eq!(result.details, Some(serde_json::json!({"length": 2})));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn workspace_cwd_is_the_host_fact_not_the_package_root() {
+    let root = test_dir("workspace-package");
+    let workspace = test_dir("workspace-project");
+    install(&root, "echo", env!("CARGO_BIN_EXE_echo-ext"));
+    let mut ctx = host_ctx();
+    ctx.cwd = workspace.display().to_string();
+    let (host, mut events) = supervisor::launch_root(&root, BOOT_TIMEOUT, ctx);
+    await_alive(&mut events, "echo").await;
+    let result = host
+        .extension("echo")
+        .expect("installed")
+        .call("workspace", serde_json::json!({}), None, run_token())
+        .await
+        .expect("the workspace tool resolves");
+    assert_eq!(result.error, None);
+    assert_eq!(result.report, workspace.display().to_string());
+    let package = root.join("echo");
+    assert_ne!(package, workspace, "the two cwd purposes stay distinct");
+    let reported_package = result
+        .details
+        .as_ref()
+        .and_then(|details| details.get("package_root"))
+        .and_then(serde_json::Value::as_str)
+        .map(std::path::PathBuf::from)
+        .expect("the tool reported its package root");
+    assert_eq!(
+        std::fs::canonicalize(reported_package).expect("canonical reported package"),
+        std::fs::canonicalize(package).expect("canonical installed package")
+    );
     host.shutdown().await;
 }
 
