@@ -1,0 +1,32 @@
+[package]
+name = "tabit-ext-python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Official Python-subset scripting extension powered by Monty, with staged workspace modifications."
+
+[lints]
+workspace = true
+
+[lib]
+name = "tabit_ext_python"
+path = "src/lib.rs"
+
+[[bin]]
+name = "python-ext"
+path = "src/main.rs"
+
+[dependencies]
+monty = "=1.7.0"
+monty-alloc = "=1.7.0"
+monty-types = "=1.7.0"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tabit-ext-sdk = { path = "../tabit-ext-sdk", version = "0.3.2" }
+tabit-protocol = { path = "../tabit-protocol", version = "0.3.2" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+virtual-fs = { version = "=0.706.0", default-features = false, features = ["host-fs"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

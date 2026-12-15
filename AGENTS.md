@@ -47,6 +47,10 @@ docs carry the cross-cutting contracts:
   catcher, never a security boundary
 - `tabit-ext` / `tabit-ext-sdk` / `tabit-ext-install` — the extension
   host / guest SDK / installer (`EXTENSIONS.md` is the contract)
+- `tabit-ext-python` — the official Monty Python-subset scripting
+  extension, with fresh staged filesystem overlays and core-mediated
+  modification authorization (its README owns compatibility and
+  overlay semantics)
 - `tabit-app` — the composition root as a library (`EMBEDDING.md` is
   the embedder contract)
 - `tabit-core` — the headless backend binary; frontends spawn it,

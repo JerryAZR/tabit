@@ -515,6 +515,17 @@ re-measures against known intent rather than discovering it.
   relay's 404 unknown-path and 400 unreadable-body arms (an HTTP
   client that posts a body the server cannot read is not stageable
   through tiny_http itself).
+- `tabit-ext-python` / `python-ext` — 57 focused tests drive real
+  Monty execution and virtual-fs overlays: output and exceptions,
+  resource limits, local imports/scans, file modes, no-op elimination,
+  whiteouts, directory merges, rename chains, atomic move denial, and
+  ordered application. Two real-backend tests in `extension_tools.rs`
+  mount the actual binary, exercise workspace cwd + native tree
+  authorization + per-path host results, and prove cancellation never
+  applies a staged write. The next coverage pass should pay particular
+  attention to host I/O failure arms and platform-specific metadata;
+  unsupported environment/clock/entropy/sleep calls are intentional
+  errors, not uncovered fallback paths.
 - The SDK example bins (`skillship-ext`, the task-2 roster): their
   process shape is exercised by the e2e; the relay's
   `lmstudio-ext` debug env knobs (port/upstream overrides) are

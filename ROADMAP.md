@@ -51,10 +51,6 @@ twin.
 - **Hashline-based editing** — an additive edit schema alongside the
   existing exact-text replacement tool, giving callers a second,
   hash-anchored way to address edits.
-- **A dedicated Python tool** — complement `bash` for structured
-  text/data processing and cross-platform one-off analysis without
-  nested shell quoting. It is not a scripted mass-source-edit backdoor;
-  AGENTS.md's mass-edit rule still applies.
 
 ### The extension-skills catalog as a value (structural fix — review round 2026-10; DEFERRED 2026-10)
 

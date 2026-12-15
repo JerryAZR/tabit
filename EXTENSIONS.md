@@ -82,7 +82,11 @@ tool — the `replaces_core` report), the `clash-a-ext`/`clash-b-ext`
 pair (the newcomer-refused conflict), `autotitle-ext` (model_prompt),
 and `child-ext` (owned subagent children). The separately packaged
 `tabit-ext-lmstudio` crate owns the provider-relay example and its
-HTTP dependencies; SDK consumers do not inherit them.
+HTTP dependencies; SDK consumers do not inherit them. The official
+`tabit-ext-python` / `python-ext` package is the substantial SDK
+consumer: Monty execution, fresh virtual-fs overlays, one batch of
+core-mediated modification decisions, and cancellation-safe apply.
+Its README owns the Python-subset and staging compatibility contract.
 
 **From scratch (any language).** The pipe is JSONL on your stdio and
 six laws:
@@ -142,11 +146,14 @@ own set.
 
 Boundaries and reasons:
 
-- Not in-process language runtimes — embedding V8/QuickJS/CPython
-  contradicts the single-binary identity and adds a runtime to
-  maintain forever (pi can, because pi is Node). Not WASM for v1 —
-  recorded as the alternative with a felt-need trigger (real
-  containment/sandboxing, or hot hooks where IPC latency matters).
+- No language runtime in the **backend** process — embedding
+  V8/QuickJS/CPython there contradicts the single-binary identity and
+  adds a runtime to maintain forever (pi can, because pi is Node). An
+  extension may own a runtime inside its own subprocess: the official
+  `python-ext` embeds Monty, not CPython, behind the ordinary tool
+  protocol. Not WASM for v1 — recorded as the alternative with a
+  felt-need trigger (real containment/sandboxing, or hot hooks where
+  IPC latency matters).
 - **The trust model is user consent, full stop.** An extension runs
   native code with the user's OS rights — the same trust class as
   `cargo install` or an npm CLI: placing the package is the consent

@@ -56,8 +56,9 @@ fn test_dir(tag: &str) -> PathBuf {
 /// last build left there: a filtered `cargo test -p tabit-core` does NOT
 /// rebuild other crates' bins, so after editing an extension example,
 /// build its package first (for the relay:
-/// `cargo build -p tabit-ext-lmstudio --bin lmstudio-ext`) or run the
-/// full gate before driving it from here.
+/// `cargo build -p tabit-ext-lmstudio --bin lmstudio-ext`; for Python:
+/// `cargo build -p tabit-ext-python --bin python-ext`) or run the full
+/// gate before driving it from here.
 fn workspace_bin(name: &str) -> PathBuf {
     let exe = std::env::current_exe().expect("current exe");
     let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
@@ -75,6 +76,22 @@ fn install_double(root: &Path, name: &str, behavior: &str) {
         "version": "0.1.0",
         "description": "the behavior double",
         "entry": [workspace_bin("ext-double").display().to_string(), behavior],
+    });
+    std::fs::write(
+        dir.join("tabit.json"),
+        serde_json::to_string(&manifest).expect("manifest"),
+    )
+    .expect("manifest");
+}
+
+fn install_python(root: &Path) {
+    let dir = root.join("python");
+    std::fs::create_dir_all(&dir).expect("Python package dir");
+    let manifest = json!({
+        "name": "python",
+        "version": "0.1.0",
+        "description": "the real Monty scripting extension",
+        "entry": [workspace_bin("python-ext").display().to_string()],
     });
     std::fs::write(
         dir.join("tabit.json"),
@@ -1140,6 +1157,191 @@ fn modification_authorization_honors_the_disabled_gate() {
         decisions.as_slice(),
         &[serde_json::json!({"decision": "allow"})]
     );
+}
+
+/// The official extension is also the SDK design test: real workspace cwd,
+/// real modification service, real tree answer, then real host application.
+#[test]
+fn python_extension_authorizes_and_applies_its_effective_changes() {
+    let stage = stage("python-extension", &[]);
+    install_python(&stage.extensions);
+    let code = concat!(
+        "from pathlib import Path\n",
+        "Path('/allowed.txt').write_text('allowed')\n",
+        "Path('/.git').mkdir()\n",
+        "Path('/.git/config').write_text('config')\n",
+        "Path('/.git/HEAD').write_text('head')\n",
+        "print('PYTHON' + '-E2E')"
+    );
+    scripted_turns(
+        &stage,
+        &[
+            (
+                "python-extension-e2e".to_string(),
+                sse_tool_call(
+                    "call-python",
+                    "python",
+                    &serde_json::json!({"code": code}).to_string(),
+                ),
+            ),
+            ("PYTHON-E2E".to_string(), sse_text("python done")),
+        ],
+    );
+    let mut backend = spawn_backend(&stage, &[]);
+    let (session, catalog, _skills) = handshake(&mut backend);
+    let extension = catalog
+        .extensions
+        .iter()
+        .find(|extension| extension.name == "python")
+        .expect("the real Python extension mounts");
+    assert_eq!(extension.status, "alive");
+    assert_eq!(extension.tools.len(), 1);
+    assert_eq!(extension.tools[0].name, "python");
+
+    backend.send(&to_wire_line(&SessionCommand::Message {
+        session: session.clone(),
+        text: "python-extension-e2e".to_string(),
+        origin: MessageOrigin::Human,
+    }));
+    let mut saw_result = false;
+    loop {
+        match backend.next_frame() {
+            ServerFrame::Event(frame) => match frame.event {
+                SessionEvent::InteractionRequest {
+                    id,
+                    ui_type,
+                    payload,
+                    ..
+                } => {
+                    assert_eq!(ui_type, "native:tree_select");
+                    let card: tabit_protocol::templates::TreeSelectCard =
+                        serde_json::from_value(payload).expect("Python approval tree");
+                    fn select_config(
+                        nodes: &[tabit_protocol::templates::TreeNode],
+                        selected: &mut Vec<String>,
+                    ) {
+                        for node in nodes {
+                            match node {
+                                tabit_protocol::templates::TreeNode::Leaf {
+                                    id, detail, ..
+                                } => {
+                                    let path =
+                                        detail.as_deref().unwrap_or_default().replace('\\', "/");
+                                    if path.ends_with("/.git") || path.ends_with("/.git/config") {
+                                        selected.push(id.clone());
+                                    }
+                                }
+                                tabit_protocol::templates::TreeNode::Group { children, .. } => {
+                                    select_config(children, selected);
+                                }
+                            }
+                        }
+                    }
+                    let mut selected = Vec::new();
+                    select_config(&card.roots, &mut selected);
+                    assert_eq!(
+                        selected.len(),
+                        1,
+                        "config is the only selected leaf: {card:?}"
+                    );
+                    backend.send(&to_wire_line(&SessionCommand::InteractionResponse {
+                        session: Some(session.clone()),
+                        id,
+                        payload: serde_json::json!({"selected": selected}),
+                    }));
+                }
+                SessionEvent::ToolResult {
+                    name,
+                    content,
+                    details,
+                    status,
+                    ..
+                } => {
+                    assert_eq!(name, "python");
+                    assert!(matches!(status, tabit_protocol::ToolResultStatus::Success));
+                    assert!(content.contains("PYTHON-E2E"), "{content}");
+                    assert!(content.contains("2 applied, 1 denied"), "{content}");
+                    let details = details.expect("Python execution details");
+                    assert_eq!(details["runtime"], "Monty 1.7.0 (Python subset)");
+                    assert_eq!(details["applied"].as_array().map(Vec::len), Some(2));
+                    assert_eq!(details["denied"].as_array().map(Vec::len), Some(1));
+                    saw_result = true;
+                }
+                SessionEvent::RunFinished { output, .. } => {
+                    assert_eq!(output, "python done");
+                    assert!(saw_result);
+                    assert_eq!(
+                        std::fs::read_to_string(stage.work.join("allowed.txt")).unwrap(),
+                        "allowed"
+                    );
+                    assert_eq!(
+                        std::fs::read_to_string(stage.work.join(".git/config")).unwrap(),
+                        "config"
+                    );
+                    assert!(!stage.work.join(".git/HEAD").exists());
+                    return;
+                }
+                SessionEvent::RunFailed { message, .. } => panic!("the run failed: {message}"),
+                _ => {}
+            },
+            ServerFrame::Control(control) => panic!("unexpected control frame: {control:?}"),
+        }
+    }
+}
+
+#[test]
+fn cancelling_python_execution_never_applies_its_staged_changes() {
+    let stage = stage("python-cancellation", &[]);
+    install_python(&stage.extensions);
+    let code = "open('/partial.txt', 'w').write('partial')\nwhile True:\n    pass";
+    scripted_turns(
+        &stage,
+        &[(
+            "python-cancel-e2e".to_string(),
+            sse_tool_call(
+                "call-python-cancel",
+                "python",
+                &serde_json::json!({"code": code}).to_string(),
+            ),
+        )],
+    );
+    let mut backend = spawn_backend(&stage, &[]);
+    let (session, _catalog, _skills) = handshake(&mut backend);
+    backend.send(&to_wire_line(&SessionCommand::Message {
+        session: session.clone(),
+        text: "python-cancel-e2e".to_string(),
+        origin: MessageOrigin::Human,
+    }));
+    let mut aborted = false;
+    loop {
+        match backend.next_frame() {
+            ServerFrame::Event(frame) => match frame.event {
+                SessionEvent::ToolCall { name, .. } if name == "python" && !aborted => {
+                    // Let the blocking interpreter enter its loop. Abort
+                    // must release the SDK wait before Monty's own budget.
+                    std::thread::sleep(Duration::from_millis(100));
+                    backend.send(&to_wire_line(&SessionCommand::Abort {
+                        session: session.clone(),
+                    }));
+                    aborted = true;
+                }
+                SessionEvent::RunAborted { .. } => {
+                    assert!(aborted);
+                    // Outlast Monty's five-second budget: a detached run
+                    // that later applied its overlay would be caught too.
+                    std::thread::sleep(Duration::from_secs(6));
+                    assert!(!stage.work.join("partial.txt").exists());
+                    return;
+                }
+                SessionEvent::RunFinished { output, .. } => {
+                    panic!("cancellation unexpectedly finished the run: {output}")
+                }
+                SessionEvent::RunFailed { message, .. } => panic!("the run failed: {message}"),
+                _ => {}
+            },
+            ServerFrame::Control(control) => panic!("unexpected control frame: {control:?}"),
+        }
+    }
 }
 
 // ── the built-in permission gate (pi-sanity's policy, in-process) ──
