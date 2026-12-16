@@ -2209,6 +2209,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
+name = "m-python"
+version = "0.3.2"
+dependencies = [
+ "dunce",
+ "getrandom 0.4.3",
+ "monty",
+ "monty-alloc",
+ "monty-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "walkdir",
+]
+
+[[package]]
 name = "manyhow"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4465,6 +4481,7 @@ dependencies = [
 name = "tabit-ext-python"
 version = "0.3.2"
 dependencies = [
+ "getrandom 0.4.3",
  "monty",
  "monty-alloc",
  "monty-types",

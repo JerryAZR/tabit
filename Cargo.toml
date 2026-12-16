@@ -14,6 +14,7 @@ default-members = [
     "crates/tabit-ext-install",
     "crates/tabit-ext-lmstudio",
     "crates/tabit-ext-python",
+    "crates/m-python",
     "crates/tabit-ext-sdk",
     "crates/tabit-log",
     "crates/tabit-protocol",
