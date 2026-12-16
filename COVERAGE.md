@@ -515,7 +515,7 @@ re-measures against known intent rather than discovering it.
   relay's 404 unknown-path and 400 unreadable-body arms (an HTTP
   client that posts a body the server cannot read is not stageable
   through tiny_http itself).
-- `tabit-ext-python` / `python-ext` — 57 focused tests drive real
+- `tabit-ext-python` / `python-ext` — 61 focused tests drive real
   Monty execution and virtual-fs overlays: output and exceptions,
   resource limits, local imports/scans, file modes, no-op elimination,
   whiteouts, directory merges, rename chains, atomic move denial, and

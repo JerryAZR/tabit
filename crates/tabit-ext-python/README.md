@@ -21,9 +21,10 @@ a nested-agent orchestration surface or a scripted mass-source-edit backdoor.
   paths to `Ctx::cwd()` (the backend workspace) before authorization. Its own
   process cwd remains the package root and is never a workspace fallback.
 - Execution has no agent-tool calls, networking, subprocesses, or host-shell
-  access. Host environment, clock, entropy, sleep, import, and typing calls
-  have explicit policies; unsupported operations fail rather than receiving
-  invented values.
+  access. The extension process's environment is available through
+  `os.getenv`/`os.environ` (the same trust surface as `bash`), clocks and
+  entropy use Monty's system policies, and `time.sleep` is host-bounded.
+  Unsupported operations fail rather than receiving invented values.
 
 ## Modification contract
 
@@ -69,6 +70,19 @@ loaded from the same overlay. Creating symlinks is unsupported because
 virtual-fs's memory-upper symlink behavior is incomplete; attempts fail
 explicitly. There is no general CPython C-extension/module compatibility and
 no silent runtime switch.
+
+`time.sleep`, including `asyncio.sleep`, waits on the host. Sleeps have a
+cumulative five-second budget so a loop that only sleeps cannot pin the
+invocation; an over-budget sleep aborts before waiting. `datetime`, `date`,
+`time`, `random`, `os.getenv`/`os.environ`, and `os.urandom` are supported.
+
+### Known boundaries
+
+- `os.environ` exposes the extension process's environment, as `bash` does.
+  Do not treat this tool as a secret boundary.
+- `os.urandom` is capped at 1 MiB per call.
+- Symlink creation, host-link traversal, network access, subprocesses, and
+  agent-tool calls remain unsupported.
 
 The interpreter runs on bounded blocking work, serialized within `python-ext`
 because `monty-alloc`'s memory ceiling is process-wide. The serialization

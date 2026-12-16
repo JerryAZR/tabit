@@ -6,9 +6,12 @@
 //! filesystem mutation goes to the overlay; this module never writes to the
 //! host workspace itself.
 //!
-//! There are deliberately no host functions, host objects, environment,
-//! clocks, entropy, or sleep services in this first slice. Those requests are
-//! answered with explicit Monty exceptions. `Resolve` is lexical, like
+//! The environment, clock, and entropy come from the extension process, the
+//! same trust surface as `bash`. Clocks use Monty's system-clock policy and
+//! entropy its OS policy; sleeps remain host-bounded with a cumulative budget
+//! so a loop that only sleeps cannot pin the invocation. There are deliberately
+//! no host functions, host objects, network, or subprocess services. `Resolve`
+//! is lexical, like
 //! Monty's own direct-mount adapter; symlink creation is not offered by
 //! `OsFunctionCall` and is not emulated here. Monty 1.7.0 has no separate
 //! `ImportTypeFile` variant: local source imports (including imports made by
@@ -30,8 +33,8 @@ use monty_types::{
     CollectedStreams, CompileOptions, DateTimeSource, ExcType, ExtFunctionResult, FileMode,
     ImportArgs, ModuleRead, MontyException, MontyFileHandle, MontyObject, NameLookupResult,
     OsFunctionCall, OsPolicy, PrintStream, PrintWriter, RandomStart, ResourceLimits,
-    ResourceTracker, ScanArgs, SleepMode, StringRepr, UnicodeErrorData, dir_stat, file_stat,
-    find_module_file, normalize_virtual_path,
+    ResourceTracker, ScanArgs, SleepMode, StringRepr, UnicodeErrorData, UrandomArgs, dir_stat,
+    file_stat, find_module_file, normalize_virtual_path,
     scan::{EntryInfo, Listing, ScanSource, collect_scan},
     symlink_stat, unicode_decode_error_msg, utf8_error_reason,
 };
@@ -59,7 +62,8 @@ const MAX_DIRECTORY_ENTRIES: usize = 10_000;
 const MAX_PATH_BYTES: usize = 4_096;
 const MAX_PATH_COMPONENTS: usize = 64;
 const MAX_COMPONENT_BYTES: usize = 255;
-const MAX_SLEEP: Duration = Duration::from_secs(1);
+const MAX_TOTAL_SLEEP: Duration = Duration::from_secs(5);
+const MAX_URANDOM_BYTES: u64 = 1024 * 1024;
 
 /// One completed Python invocation and its unapplied staging diff.
 #[derive(Debug)]
@@ -105,7 +109,7 @@ fn default_limits() -> ResourceLimits {
         .max_turn_duration(Duration::from_secs(5))
         .max_recursion_depth(256)
         .max_suspensions(1_024)
-        .max_total_sleep(MAX_SLEEP)
+        .max_total_sleep(MAX_TOTAL_SLEEP)
         .max_memory(EXECUTION_MEMORY_BYTES)
 }
 
@@ -164,9 +168,9 @@ impl Driven {
     fn exception(error: MontyException, origin: FailureOrigin) -> Self {
         let discard_changes = match origin {
             // `abort` bypasses Python handlers, so an error in this state is
-            // the host's own suspension-limit termination, not a Python
-            // RuntimeError that happens to reuse its message.
-            FailureOrigin::SuspensionLimit => true,
+            // the host's own suspension or sleep-budget termination, not a
+            // Python RuntimeError that happens to reuse its message.
+            FailureOrigin::SuspensionLimit | FailureOrigin::AdapterLimit => true,
             FailureOrigin::Interpreter => interpreter_resource_failure(&error),
         };
         Self {
@@ -180,6 +184,7 @@ impl Driven {
 enum FailureOrigin {
     Interpreter,
     SuspensionLimit,
+    AdapterLimit,
 }
 
 /// Monty 1.7 converts its typed `ResourceError` to a public `MontyException`
@@ -212,9 +217,9 @@ fn drive_python(
     streams: &mut CollectedStreams,
 ) -> Driven {
     let policy = OsPolicy {
-        datetime: DateTimeSource::CallHost,
+        datetime: DateTimeSource::System,
         sleep: SleepMode::CallHost,
-        random_start: RandomStart::CallHost,
+        random_start: RandomStart::System,
         ..OsPolicy::default()
     };
     let runner = match MontyRun::new(code, "main.py", vec![], CompileOptions::default()) {
@@ -231,13 +236,46 @@ fn drive_python(
         Err(error) => return Driven::exception(error, FailureOrigin::Interpreter),
     };
     let mut suspensions = 0_usize;
+    let mut slept = Duration::ZERO;
 
     loop {
         let (next, origin) = match progress {
             RunProgress::Complete(value) => return Driven::normal(value.py_repr()),
             RunProgress::OsCall(call) => {
                 suspensions += 1;
-                if suspensions > max_suspensions {
+                let sleep = match &call.function_call {
+                    OsFunctionCall::Sleep(delay)
+                    | OsFunctionCall::SystemSleep(delay)
+                    | OsFunctionCall::AsyncSleep(delay)
+                    | OsFunctionCall::AsyncSystemSleep(delay) => Some(*delay),
+                    _ => None,
+                };
+                if let Some(delay) = sleep {
+                    if delay > MAX_TOTAL_SLEEP.saturating_sub(slept) {
+                        (
+                            call.abort(
+                                MontyException::new(
+                                    ExcType::TimeoutError,
+                                    Some(format!(
+                                        "maximum total sleep exceeded: {MAX_TOTAL_SLEEP:?}"
+                                    )),
+                                ),
+                                PrintWriter::CollectStreams(streams, Some(STREAM_CAP_BYTES)),
+                            ),
+                            FailureOrigin::AdapterLimit,
+                        )
+                    } else {
+                        std::thread::sleep(delay);
+                        slept += delay;
+                        (
+                            call.resume_with(
+                                PrintWriter::CollectStreams(streams, Some(STREAM_CAP_BYTES)),
+                                |_| ExtFunctionResult::Return(MontyObject::none()),
+                            ),
+                            FailureOrigin::Interpreter,
+                        )
+                    }
+                } else if suspensions > max_suspensions {
                     (
                         call.abort(
                             suspension_limit(max_suspensions),
@@ -345,6 +383,27 @@ fn unsupported_external(operation: String) -> MontyException {
     )
 }
 
+fn urandom(args: &UrandomArgs) -> OsResult {
+    if args.size > MAX_URANDOM_BYTES {
+        return Err(MontyException::new(
+            ExcType::ValueError,
+            Some(format!(
+                "urandom size exceeds the {MAX_URANDOM_BYTES}-byte limit"
+            )),
+        ));
+    }
+    let size = usize::try_from(args.size).map_err(|_| {
+        MontyException::new(
+            ExcType::OverflowError,
+            Some("urandom size is too large".to_string()),
+        )
+    })?;
+    let mut bytes = vec![0_u8; size];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| MontyException::new(ExcType::OSError, Some(error.to_string())))?;
+    Ok(MontyObject::bytes(bytes))
+}
+
 /// Complete `OsFunctionCall` dispatch for Monty 1.7.0.
 fn handle_os_call(
     call: OsFunctionCall,
@@ -426,16 +485,28 @@ fn handle_os_call(
         OsFunctionCall::ImportStubs(_) | OsFunctionCall::GetTypeHints(_) => {
             return call.no_handler_result();
         }
-        OsFunctionCall::Getenv(_)
-        | OsFunctionCall::GetEnviron
-        | OsFunctionCall::DateToday
+        OsFunctionCall::Getenv(args) => Ok(std::env::var(&args.key)
+            .map(MontyObject::string)
+            .unwrap_or(args.default)),
+        OsFunctionCall::GetEnviron => Ok(MontyObject::dict(std::env::vars_os().filter_map(
+            |(key, value)| {
+                Some((
+                    MontyObject::string(key.to_str()?.to_owned()),
+                    MontyObject::string(value.to_str()?.to_owned()),
+                ))
+            },
+        ))),
+        OsFunctionCall::Urandom(args) => urandom(&args),
+        OsFunctionCall::DateToday
         | OsFunctionCall::DateTimeNow(_)
-        | OsFunctionCall::Urandom(_)
         | OsFunctionCall::Time(_)
         | OsFunctionCall::Sleep(_)
         | OsFunctionCall::SystemSleep(_)
         | OsFunctionCall::AsyncSleep(_)
         | OsFunctionCall::AsyncSystemSleep(_) => {
+            // Clock reads use Monty's System policy and never reach here;
+            // sleeps are handled before dispatch. Keep a clear failure for a
+            // policy change that would start routing them to the host.
             return ExtFunctionResult::Error(call.on_no_handler());
         }
     };
@@ -1582,7 +1653,7 @@ mod tests {
     use std::{
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use monty_types::{
@@ -2140,23 +2211,67 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_environment_access_is_clear() {
-        let temp = TempDir::new("unsupported");
-        let execution = run(&temp, "import os\nos.getenv('HOME')");
+    fn environment_clock_entropy_and_urandom_are_available() {
+        let temp = TempDir::new("host-services");
+        let execution = run(
+            &temp,
+            "import os, random, time\nfrom datetime import date, datetime\nall([\n    os.getenv('__TABIT_MISSING_ENV__', 'fallback') == 'fallback',\n    len(os.environ) > 0,\n    date.today().year >= 2020,\n    datetime.now().year >= 2020,\n    time.time() > 0,\n    time.monotonic() >= 0,\n    0 <= random.random() < 1,\n    len(os.urandom(16)) == 16,\n])",
+        );
+        assert_eq!(execution.outcome, "True");
+        assert!(execution.change_set().is_empty());
+    }
+
+    #[test]
+    fn datetime_and_time_calendar_helpers_work() {
+        let temp = TempDir::new("calendar");
+        let execution = run(
+            &temp,
+            "import time\nfrom datetime import datetime, timezone\n[\n    time.gmtime(0).tm_year == 1970,\n    time.strftime('%Y', time.gmtime(0)) == '1970',\n    datetime.now(timezone.utc).tzinfo is not None,\n]",
+        );
+        assert_eq!(execution.outcome, "[True, True, True]");
+    }
+
+    #[test]
+    fn urandom_has_an_explicit_allocation_cap() {
+        let temp = TempDir::new("urandom-cap");
+        let execution = run(&temp, "import os\nos.urandom(1024 * 1024 + 1)");
         assert!(
-            execution.outcome.contains("RuntimeError"),
+            execution.outcome.contains("ValueError"),
             "{}",
             execution.outcome
         );
+        assert!(execution.change_set().is_empty());
+    }
+
+    #[test]
+    fn asyncio_sleep_uses_the_same_host_wait() {
+        let temp = TempDir::new("async-sleep");
+        let execution = run(
+            &temp,
+            "import asyncio\nasyncio.run(asyncio.sleep(0.01))\n'ok'",
+        );
+        assert_eq!(execution.outcome, "'ok'");
+    }
+
+    #[test]
+    fn sleep_waits_and_the_cumulative_budget_stops_a_sleep_loop() {
+        let temp = TempDir::new("sleep");
+        let started = Instant::now();
+        let execution = run(&temp, "import time\ntime.sleep(0.01)\n'ok'");
+        assert_eq!(execution.outcome, "'ok'");
+        assert!(started.elapsed() >= Duration::from_millis(5));
+
+        let started = Instant::now();
+        let execution = run(&temp, "import time\ntime.sleep(10)");
         assert!(
-            execution.outcome.contains("not supported"),
+            execution.outcome.contains("TimeoutError"),
             "{}",
             execution.outcome
         );
+        assert!(execution.discard_changes);
         assert!(
-            execution.outcome.contains("os.getenv"),
-            "{}",
-            execution.outcome
+            started.elapsed() < Duration::from_secs(2),
+            "an over-budget sleep must abort before waiting"
         );
     }
 
