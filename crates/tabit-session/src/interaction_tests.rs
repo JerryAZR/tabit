@@ -59,6 +59,7 @@ fn gated_gate() -> tabit_engine::agent::HookStack {
                         tabit_protocol::templates::SelectOption::new("Deny"),
                     ],
                     free_text: true,
+                    display: None,
                 };
                 let payload = serde_json::to_value(card).expect("the select template serializes");
                 let answer = match interaction
@@ -137,6 +138,7 @@ fn asking_tool() -> DynamicTool {
                     body: question,
                     options: Vec::new(),
                     free_text: true,
+                    display: None,
                 })
                 .expect("the select template serializes");
                 let reply = interaction

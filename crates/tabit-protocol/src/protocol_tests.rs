@@ -325,6 +325,7 @@ fn sampled_event_variants_survive_the_frame_envelope() {
                         crate::templates::SelectOption::new("Deny"),
                     ],
                     free_text: true,
+                    display: None,
                 })
                 .expect("payload"),
             },

@@ -140,15 +140,16 @@ in protocol v29):
 
 - `native:select_one` — given multiple choices, select exactly one,
   with optional free text. Request `{ title, body, options: [{ label,
-  description? }], free_text }`, answer `{ selected: [label], text? }`.
+  description? }], free_text, display? }`, answer `{ selected: [label],
+  text? }`.
   **The permission gate's Allow/Block card is this template with its
   own labels (plus free text — the block reason).**
 - `native:select_any` — given multiple choices, select zero or more,
   with optional free text. Request `{ title, body, options: [{ label,
-  description? }], free_text }`, answer `{ selected: [label, ...],
-  text? }` (0..n). With zero options given this is the free-text ask
-  (the deleted `ask_user` tool was this template's reference consumer;
-  extensions ask through the same templates).
+  description? }], free_text, display? }`, answer `{ selected: [label,
+  ...], text? }` (0..n). With zero options given this is the free-text
+  ask (the deleted `ask_user` tool was this template's reference
+  consumer; extensions ask through the same templates).
 - `native:tree_select` — an ordered forest of labeled nodes with
   optional detail on the card and every node. Optional detail is absent
   or a string, never null. Request `{ title, detail?, roots, selected
@@ -162,6 +163,20 @@ The select pair shares the one `SelectAnswer` shape: `selected` echoes the chose
 labels (exactly one for `select_one`), `text` carries the free-text
 answer when invited. A `free_text` answer is delivered to the model
 when present (a denial reason shapes the retry), not just logged.
+
+Both select cards accept an optional read-only `display` block
+(`native:select_one` and `native:select_any` alike, including the
+zero-option note shape): `{ kind: "tree", roots }` with the same
+`TreeNode` structure as `native:tree_select`. Its data never enters the
+answer; it is presentation only and its node ids are never selection
+ranges. The card is one vertical cursor: ↑ from the first option enters
+the tree's last visible row, ↓ from its last row returns to the first
+option, ←/→ fold or walk the hierarchy, space folds a group in the tree,
+and enter in the tree returns to the choices without answering. Folding
+is frontend-local. Absent display stays absent; `null`, an unknown kind,
+an unknown field, an empty forest, or a malformed node is malformed and
+rejects the card (fail closed) rather than silently dropping the block.
+A select card's answer shape is identical with or without a display.
 
 Tree selection uses **ranges**: a leaf id selects that leaf; a group id
 selects every descendant leaf, never an independently selectable group

@@ -296,7 +296,7 @@ pub(crate) fn print_mode(
                         use tabit_protocol::templates;
                         match ui_type.as_str() {
                             templates::ui::SELECT_ONE | templates::ui::SELECT_ANY => {
-                                let (title, body, options) = if ui_type == templates::ui::SELECT_ONE
+                                let (title, body, options, display) = if ui_type == templates::ui::SELECT_ONE
                                 {
                                     let Ok(card) = serde_json::from_value::<
                                         templates::SelectOneCard,
@@ -306,7 +306,7 @@ pub(crate) fn print_mode(
                                         );
                                         continue;
                                     };
-                                    (card.title, card.body, card.options)
+                                    (card.title, card.body, card.options, card.display)
                                 } else {
                                     let Ok(card) = serde_json::from_value::<
                                         templates::SelectAnyCard,
@@ -316,13 +316,28 @@ pub(crate) fn print_mode(
                                         );
                                         continue;
                                     };
-                                    (card.title, card.body, card.options)
+                                    (card.title, card.body, card.options, card.display)
                                 };
+                                if let Some(display) = &display
+                                    && let Err(error) = display.validate()
+                                {
+                                    eprintln!(
+                                        "(a select card arrived in a shape this surface cannot read: {error})"
+                                    );
+                                    continue;
+                                }
                                 eprintln!(
                                     "
 --- {title}
 {body}"
                                 );
+                                if let Some(display) = &display {
+                                    match display {
+                                        templates::DisplayBlock::Tree { roots } => {
+                                            print_tree_nodes(roots, 0)
+                                        }
+                                    }
+                                }
                                 if options.is_empty() {
                                     eprintln!("(type your answer, then Enter)");
                                 } else {

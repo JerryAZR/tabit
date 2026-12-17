@@ -129,6 +129,33 @@ describe("backend: the child seam over the mock", () => {
 		await exitPromise;
 	});
 
+	test("tree_display: the select card with a display tree roundtrips with its yes/no answer and note", { timeout: 15000 }, async () => {
+		const { frames, backend, exitPromise } = rigUp("tree_display");
+		await until(() => frames.some(f => typeOf(f) === "session_opened"), 8000, "boot announcement");
+		const opened = frames.find(f => typeOf(f) === "session_opened");
+		if (opened?.kind !== "event" || opened.event.type !== "session_opened") throw new Error("expected session_opened");
+		backend.message(opened.event.id, "run the Python migration over src");
+		await until(() => frames.some(f => f.kind === "event" && f.event.type === "interaction_request"), 8000, "display request");
+		const request = frames.find(f => f.kind === "event" && f.event.type === "interaction_request");
+		if (request?.kind !== "event" || request.event.type !== "interaction_request") throw new Error("expected interaction_request");
+		assert.strictEqual(request.event.ui_type, "native:select_one");
+		const payload = request.event.payload as { options?: Array<{ label: string }>; display?: { kind: string; roots?: unknown[] } };
+		assert.deepStrictEqual(payload.options?.map(option => option.label), ["Apply", "Deny"]);
+		assert.strictEqual(payload.display?.kind, "tree");
+		assert.ok((payload.display?.roots?.length ?? 0) > 0);
+		const requestId = request.event.id;
+		backend.interactionResponse(opened.event.id, requestId, { selected: ["Apply"], text: "scoped to src" });
+		await until(() => frames.some(f => typeOf(f) === "run_finished"), 8000, "display run finish");
+		assert.ok(frames.some(f => f.kind === "event" && f.event.type === "interaction_settled" && f.event.id === requestId));
+		const text = frames
+			.flatMap(frame => frame.kind === "event" && frame.event.type === "text_delta" ? [frame.event.text] : [])
+			.join("");
+		assert.ok(text.includes("Applied all staged changes."));
+		assert.ok(text.includes("scoped to src"));
+		backend.shutdown();
+		await exitPromise;
+	});
+
 	test("authorize expands group ranges, retains static decisions, and reports every path", { timeout: 15000 }, async () => {
 		const { payload: value, report } = await answerAuthorize(["git", "home-config"]);
 		const payload = value as {

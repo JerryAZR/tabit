@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { cardViewFor } from "../src/card-view.ts";
-import { TreeSelectView, TREE_SELECT_VIEWPORT_ROWS, type TreeSelectViewOptions } from "../src/components/tree-select.ts";
+import { FoldableTree, TreeSelectView, TREE_SELECT_VIEWPORT_ROWS, type TreeSelectViewOptions } from "../src/components/tree-select.ts";
 import { applyKeybindings } from "../src/keybindings.ts";
 import type { InteractionCard, TreeNode } from "../src/mode.ts";
 
@@ -52,6 +52,20 @@ function driven(selected: string[], keys: string[], tree = roots): string[][] {
 	for (const key of keys) view.handleInput(key);
 	return answers;
 }
+
+describe("FoldableTree (shared fold/cursor core)", () => {
+	test("groups start expanded; non-wrapping moves clamp; folding hides descendants and right restores them", () => {
+		const tree = new FoldableTree(roots);
+		const all = tree.visibleRows();
+		assert.ok(all.length > 0);
+		tree.moveUp(all, false);
+		assert.strictEqual(tree.cursor, 0, "non-wrapping up clamps at the first row");
+		tree.collapseOrParent(all);
+		assert.ok(tree.visibleRows().length < all.length, "folding the first root hides its descendants");
+		tree.expandOrChild(tree.visibleRows());
+		assert.strictEqual(tree.visibleRows().length, all.length, "expanding restores every descendant");
+	});
+});
 
 describe("TreeSelectView selection ranges", () => {
 	test("initial group ids expand to leaves; duplicate and ancestor/descendant entries are idempotent", () => {

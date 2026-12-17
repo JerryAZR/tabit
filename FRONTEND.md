@@ -878,7 +878,14 @@ order.
   widgets cover the native surface: `native:select_one` and
   `native:select_any`, sharing the one `SelectAnswer` answer shape,
   and v29's `native:tree_select`, whose answer carries selected
-  leaf/group range ids. **Their request/answer payload schemas and
+  leaf/group range ids. The select pair also accepts an optional
+  read-only `display` block (currently a `DisplayBlock::Tree` forest)
+  shown with the question: it never contributes to the answer. The card
+  is one cursor — ↑ from the first option enters the tree's last visible
+  row, ↓ from its last row returns to the first option, ←/→ fold or walk
+  the hierarchy, space folds a group, and enter in the tree returns to
+  the choices. Folding is frontend-local, and a malformed block rejects
+  the card rather than being silently dropped. **Their request/answer payload schemas and
   the built-in askers that use them are TOOLS.md's** (the
   interaction-shapes half of the doc split — this section keeps the
   mechanics). Print mode renders trees in line-oriented form and accepts

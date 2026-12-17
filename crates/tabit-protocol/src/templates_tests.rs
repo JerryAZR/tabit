@@ -16,6 +16,7 @@ fn select_one_round_trips_with_the_documented_shape() {
             SelectOption::new("Deny"),
         ],
         free_text: true,
+        display: None,
     };
     let json = serde_json::to_value(&card).expect("serialize");
     // Field names and shapes are the contract (object key order is
@@ -67,6 +68,7 @@ fn select_any_round_trips_with_the_documented_shape() {
             SelectOption::new("src/main.rs"),
         ],
         free_text: true,
+        display: None,
     };
     let json = serde_json::to_value(&card).expect("serialize");
     assert_eq!(
@@ -113,6 +115,7 @@ fn select_any_with_zero_options_is_the_old_ask() {
         body: "which file should I edit?".to_string(),
         options: Vec::new(),
         free_text: true,
+        display: None,
     };
     let json = serde_json::to_value(&card).expect("serialize");
     assert_eq!(
@@ -376,5 +379,105 @@ fn tree_select_rejects_null_details_on_the_card_and_both_node_kinds() {
             serde_json::from_value::<TreeSelectCard>(payload).is_err(),
             "{detail} detail must be absent or a string, never null"
         );
+    }
+}
+
+#[test]
+fn select_cards_carry_an_optional_tree_display() {
+    let roots = tree_card().roots;
+    let display = DisplayBlock::Tree {
+        roots: roots.clone(),
+    };
+    display.validate().expect("the reference forest is valid");
+
+    let one = SelectOneCard {
+        title: "Apply changes?".to_string(),
+        body: "2 files".to_string(),
+        options: vec![SelectOption::new("Apply"), SelectOption::new("Deny")],
+        free_text: true,
+        display: Some(display.clone()),
+    };
+    let json = serde_json::to_value(&one).expect("serialize");
+    assert_eq!(json["display"]["kind"], "tree");
+    assert_eq!(json["display"]["roots"][0]["kind"], "group");
+    assert_eq!(
+        serde_json::from_value::<SelectOneCard>(json).expect("parse"),
+        one
+    );
+
+    let any = SelectAnyCard {
+        title: "Apply some?".to_string(),
+        body: "2 files".to_string(),
+        options: vec![SelectOption::new("a")],
+        free_text: false,
+        display: Some(display),
+    };
+    let json = serde_json::to_value(&any).expect("serialize");
+    assert_eq!(json["display"]["kind"], "tree");
+    assert_eq!(
+        serde_json::from_value::<SelectAnyCard>(json).expect("parse"),
+        any
+    );
+}
+
+#[test]
+fn select_cards_without_a_display_serialize_unchanged_and_reject_null() {
+    // Old payloads (no display field) stay valid: the field defaults to None.
+    let legacy = serde_json::json!({
+        "title": "t",
+        "body": "b",
+        "options": [{"label": "A"}],
+        "free_text": true
+    });
+    let card: SelectOneCard = serde_json::from_value(legacy.clone()).expect("legacy parse");
+    assert_eq!(card.display, None);
+    let json = serde_json::to_value(&card).expect("serialize");
+    assert_eq!(json, legacy, "absent display stays absent");
+
+    let mut with_null = legacy;
+    with_null["display"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<SelectOneCard>(with_null).is_err(),
+        "display is absent or a block, never null"
+    );
+}
+
+#[test]
+fn display_block_rejects_unknown_shapes_and_invalid_trees() {
+    let leaf = serde_json::json!({"kind": "leaf", "id": "a", "label": "A"});
+
+    // Unknown block kinds, unknown fields, missing/mistyped roots are parse
+    // errors (the wire shape itself is wrong).
+    for display in [
+        serde_json::json!({"kind": "table", "roots": [leaf]}),
+        serde_json::json!({"kind": "tree", "roots": [leaf], "extra": 1}),
+        serde_json::json!({"kind": "tree", "roots": {}}),
+        serde_json::json!({"kind": "tree"}),
+    ] {
+        let card = serde_json::json!({
+            "title": "t",
+            "body": "b",
+            "options": [{"label": "A"}],
+            "free_text": false,
+            "display": display
+        });
+        assert!(
+            serde_json::from_value::<SelectOneCard>(card).is_err(),
+            "malformed display must fail to parse"
+        );
+    }
+
+    // Shape-valid but structurally invalid trees parse, then fail validate:
+    // empty roots, duplicate ids, empty groups, empty ids.
+    for roots in [
+        Vec::<serde_json::Value>::new(),
+        vec![leaf.clone(), leaf.clone()],
+        vec![serde_json::json!({"kind": "group", "id": "g", "label": "G", "children": []})],
+        vec![serde_json::json!({"kind": "leaf", "id": "", "label": "A"})],
+    ] {
+        let block: DisplayBlock =
+            serde_json::from_value(serde_json::json!({"kind": "tree", "roots": roots}))
+                .expect("node shapes parse");
+        assert!(block.validate().is_err(), "invalid tree must fail validate");
     }
 }

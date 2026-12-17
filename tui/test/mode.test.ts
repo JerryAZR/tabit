@@ -516,6 +516,46 @@ describe("InteractiveMode", () => {
 		assert.deepStrictEqual(backend.sent, [{ kind: "interaction_response", session: SESSION, id: "note1", payload: { selected: [], text: "answer text" } }]);
 	});
 
+	test("select cards parse and retain an optional read-only tree display", () => {
+		const { backend, view, mode, feed, control } = harness();
+		boot(control, feed);
+		const display = { kind: "tree", roots: [{ kind: "group", id: "g", label: "G", children: [{ kind: "leaf", id: "a", label: "A", detail: "write" }] }] };
+		feed({ type: "interaction_request", id: "disp1", ui_type: "native:select_one", payload: { title: "Apply?", body: "1 file", options: [{ label: "Apply" }, { label: "Deny" }], free_text: true, display } });
+		feed({ type: "interaction_request", id: "disp2", ui_type: "native:select_any", payload: { title: "Pick", body: "b", options: [{ label: "X" }], free_text: false, display } });
+		feed({ type: "interaction_request", id: "disp3", ui_type: "native:select_any", payload: { title: "Tell me", body: "b", options: [], free_text: true, display } });
+		assert.strictEqual(view.cards.length, 3);
+		assert.partialDeepStrictEqual(view.cards[0], { kind: "choice", uiType: "native:select_one", display });
+		assert.partialDeepStrictEqual(view.cards[1], { kind: "choice", uiType: "native:select_any", display });
+		assert.partialDeepStrictEqual(view.cards[2], { kind: "note", uiType: "native:select_any", display });
+		// The answer still carries only the chosen labels/note — never display data.
+		mode.answerCard("disp1", ["Apply"], null);
+		assert.deepStrictEqual(backend.sent, [{ kind: "interaction_response", session: SESSION, id: "disp1", payload: { selected: ["Apply"], text: null } }]);
+	});
+
+	test("a malformed display block rejects the card without fabricating an answer", () => {
+		const { backend, view, mode, feed, control } = harness();
+		boot(control, feed);
+		const leaf = { kind: "leaf", id: "a", label: "A" };
+		const base = { title: "t", body: "b", options: [{ label: "A" }], free_text: true };
+		const malformed: unknown[] = [
+			null,
+			"tree",
+			{ kind: "table", roots: [leaf] },
+			{ kind: "tree", roots: [] },
+			{ kind: "tree", roots: [leaf], extra: 1 },
+			{ kind: "tree", roots: [leaf, { ...leaf }] },
+			{ kind: "tree", roots: [{ kind: "group", id: "g", label: "G", children: [] }] },
+		];
+		for (const [index, display] of malformed.entries()) {
+			feed({ type: "interaction_request", id: `bad-display-${index}`, ui_type: "native:select_one", payload: { ...base, display } });
+		}
+		assert.strictEqual(view.cards.length, 0);
+		assert.strictEqual(view.notes.filter(note => note.text === "cannot answer card (native:select_one) — unsupported shape").length, malformed.length);
+		assert.strictEqual(mode.hasOpenCard, false);
+		mode.answerCard("bad-display-0", ["A"], null);
+		assert.deepStrictEqual(backend.sent, []);
+	});
+
 	test("tree_select parses nested cards and answers compressed ranges through the real fold/view path", () => {
 		const { backend, view, mode, feed, control } = harness();
 		boot(control, feed);
@@ -1100,6 +1140,21 @@ describe("InteractiveMode", () => {
 		assert.strictEqual((sent?.payload as Record<string, unknown>).type, "run_failed");
 		mode.mockEvent("nope");
 		assert.strictEqual(view.notes.some(n => n.text.includes("unknown mock event: nope")), true);
+	});
+
+	test("the canned /mock tree_display exhibit parses, renders, and answers", () => {
+		const { backend, view, mode, feed, control } = harness({ mock: true });
+		boot(control, feed);
+		const entry = mockEventById("tree_display");
+		assert.ok(entry !== undefined);
+		feed(entry.event());
+		const card = view.cards.at(-1);
+		assert.ok(card?.kind === "choice");
+		assert.ok(card.display !== undefined);
+		const cardView = cardViewFor(card, (selected, text) => mode.answerCard(card.id, selected, text));
+		assert.ok(cardView.render(100).join("\n").includes("new.py"));
+		cardView.handleInput("\r");
+		assert.deepStrictEqual(backend.sent.at(-1), { kind: "interaction_response", session: SESSION, id: "mock-tree-display", payload: { selected: ["Apply"], text: null } });
 	});
 
 	test("the canned /mock tree_select exhibit parses, folds, renders, and answers", () => {

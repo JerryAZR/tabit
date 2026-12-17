@@ -224,6 +224,21 @@ connectors, tri-state marks, and optional details. `/mock tree_select` paints
 the card through the real parse/fold path, while `--mock=tree_select` runs the
 complete request/answer/settle/run roundtrip.
 
+The select pair also carries an optional read-only `display` block (currently
+`{ kind: "tree", roots }`). It never enters the answer. The card is one
+continuous cursor: ↑ from the first option enters the tree's last visible row,
+↓ from its last row returns to the first option, ←/→ fold or walk the tree and
+space folds a group; enter in the tree returns to the choices without
+answering. Both regions share `FoldableTree` (folding, cursor, viewport, row
+formatting), so the read-only display adds no second navigation implementation
+and no tree logic is duplicated. The tree renders in a dim boxed panel separate
+from the body and options; a hint row is always reserved when a display block
+is present and only its text changes with focus/note mode, so navigation never
+shifts the card. `--mock=tree_display` is the hands-on
+exhibit: a `native:select_one` approval card with Apply/Deny, an optional
+note, and a 16-row change tree that exercises the bounded viewport and
+folding; `/mock tree_display` paints the same card in a live session.
+
 `--mock=authorize` is the hands-on modification-approval exhibit. After any
 message, its mock child requests approval for `.git/config`, `.git/HEAD`, and
 `~/.config/tabit/config.toml`, initially selected by their two group ranges;

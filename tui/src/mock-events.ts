@@ -52,6 +52,36 @@ export const MOCK_EVENTS: MockEventEntry[] = [
 		event: () => ({ type: "interaction_request", id: "mock-tree-select", ui_type: "native:tree_select", payload: MOCK_TREE_SELECT_PAYLOAD }),
 	},
 	{
+		id: "tree_display",
+		description: "a select card with a read-only tree display (approval shape)",
+		event: () => ({
+			type: "interaction_request",
+			id: "mock-tree-display",
+			ui_type: "native:select_one",
+			payload: {
+				title: "Apply Python changes?",
+				body: "3 files in the workspace will change",
+				options: [{ label: "Apply" }, { label: "Deny" }],
+				free_text: true,
+				display: {
+					kind: "tree",
+					roots: [
+						{
+							kind: "group",
+							id: "src",
+							label: "src",
+							children: [
+								{ kind: "leaf", id: "src/new.py", label: "new.py", detail: "write" },
+								{ kind: "leaf", id: "src/old.py", label: "old.py", detail: "delete" },
+							],
+						},
+						{ kind: "leaf", id: "README.md", label: "README.md", detail: "write" },
+					],
+				},
+			},
+		}),
+	},
+	{
 		id: "run_failed",
 		description: "a run fails mid-turn (error callout)",
 		event: () => ({ type: "run_failed", kind: "model", message: "provider returned 401: invalid api key", started_at_ms: Date.now(), completed_at_ms: Date.now() }),

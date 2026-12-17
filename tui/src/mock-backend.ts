@@ -7,8 +7,8 @@
  * --scenario X`) so the TUI-side tests exercise the real spawn/pipe/Ctrl+C
  * shape, not an in-process shortcut.
  *
- * Scenarios: basic | tools | subagent | steer | ask | tree_select | authorize |
- * replay | crash | gallery. Every scenario also honors abort,
+ * Scenarios: basic | tools | subagent | steer | ask | tree_select | tree_display |
+ * authorize | replay | crash | gallery. Every scenario also honors abort,
  * interaction_response, and stdin-close.
  * The subagent scenario ends with the child's v23 `session_closed` (the
  * pool kill, delayed). `continue` answers with a bare turn — no
@@ -470,6 +470,89 @@ async function authorizeRun(session: string): Promise<void> {
 	running = false;
 }
 
+const TREE_DISPLAY_ROOTS: MockTreeNode[] = [
+	{
+		kind: "group",
+		id: "src",
+		label: "src/",
+		detail: "Python migration",
+		children: [
+			{
+				kind: "group",
+				id: "src/api",
+				label: "api/",
+				children: [
+					{ kind: "leaf", id: "src/api/client.py", label: "client.py", detail: "write" },
+					{ kind: "leaf", id: "src/api/models.py", label: "models.py", detail: "write" },
+					{ kind: "leaf", id: "src/api/routes.py", label: "routes.py", detail: "write" },
+				],
+			},
+			{
+				kind: "group",
+				id: "src/core",
+				label: "core/",
+				children: [
+					{ kind: "leaf", id: "src/core/engine.py", label: "engine.py", detail: "write" },
+					{ kind: "leaf", id: "src/core/state.py", label: "state.py", detail: "write" },
+					{ kind: "leaf", id: "src/core/util.py", label: "util.py", detail: "write" },
+				],
+			},
+			{ kind: "leaf", id: "src/legacy.py", label: "legacy.py", detail: "delete" },
+		],
+	},
+	{
+		kind: "group",
+		id: "tests",
+		label: "tests/",
+		children: [
+			{ kind: "leaf", id: "tests/test_api.py", label: "test_api.py", detail: "write" },
+			{ kind: "leaf", id: "tests/test_old.py", label: "test_old.py", detail: "delete" },
+		],
+	},
+	{
+		kind: "group",
+		id: "docs",
+		label: "docs/",
+		children: [{ kind: "leaf", id: "docs/python.md", label: "python.md", detail: "write" }],
+	},
+	{ kind: "leaf", id: "build", label: "build/", detail: "mkdir" },
+];
+
+/** The read-only display-block approval shape: a native:select_one card
+ *  carrying a foldable change tree plus Apply/Deny and an optional note. */
+async function treeDisplayRun(session: string): Promise<void> {
+	runStartedAt = ts();
+	emitEvent(session, { type: "user_message", text: "run the Python migration over src", entry_id: nextId("entry-") });
+	const turn = nextId("turn-");
+	emitEvent(session, { type: "turn_started", id: turn, started_at_ms: ts() });
+	const request = nextId("ask-");
+	emitEvent(session, {
+		type: "interaction_request",
+		id: request,
+		ui_type: "native:select_one",
+		payload: {
+			title: "Apply Python changes?",
+			body: "The script staged 13 changes in the workspace: 10 writes, 2 deletes, 1 new directory.",
+			options: [{ label: "Apply" }, { label: "Deny" }],
+			free_text: true,
+			display: { kind: "tree", roots: TREE_DISPLAY_ROOTS },
+		},
+	});
+	const answer = (await waitForResponse(session, request)) as { selected?: string[]; text?: string } | undefined;
+	const choice = answer?.selected?.[0] ?? "(no choice)";
+	const note = answer?.text ? ` Note: ${answer.text}` : "";
+	const decision = choice === "Apply" ? "Applied all staged changes." : "No changes applied.";
+	await runTurnTail(session, turn, `Approval: ${choice} — ${decision}${note} `);
+	emitEvent(session, {
+		type: "run_finished",
+		output: "done",
+		durable: true,
+		started_at_ms: runStartedAt,
+		completed_at_ms: ts(),
+	});
+	running = false;
+}
+
 const pendingResponses = new Map<string, { stream: string; resolve: (payload: unknown) => void }>();
 function waitForResponse(stream: string, id: string): Promise<unknown> {
 	return new Promise(resolve => {
@@ -882,6 +965,7 @@ stdin.on("line", line => {
 						steer: steerRun,
 						ask: askRun,
 						tree_select: treeSelectRun,
+						tree_display: treeDisplayRun,
 						authorize: authorizeRun,
 						crash: basicRun,
 					}[scenario] ?? basicRun;

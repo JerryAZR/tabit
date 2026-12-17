@@ -1,16 +1,20 @@
 /**
- * Generic native:tree_select interaction view. Unlike TreeCardView (the
- * session rewind surface), this owns a leaf-selection set over wire-provided
- * nodes. Groups are ranges and derived tri-state rows, never independently
- * selectable entities.
+ * Shared wire-tree mechanics and the native:tree_select interaction view.
  *
- * ↑/↓ move through visible rows, ← collapses or walks to the parent, →
- * expands or walks to the first child, space toggles the whole subtree
- * (including hidden descendants), and enter submits maximally compressed
- * selected ranges. Expansion is frontend-local and all groups start expanded.
+ * `FoldableTree` owns what both tree consumers need: the visible-row walk
+ * under frontend-local folding (all groups start expanded), cursor movement,
+ * ← collapse/parent and → expand/child, and row formatting. Selection stays
+ * with the caller: `TreeSelectView` owns the leaf-selection set (groups are
+ * ranges and derived tri-state rows, never independently selectable entities)
+ * and the select card's `display` region is read-only (no marks).
+ *
+ * `TreeSelectView`: ↑/↓ move through visible rows (wrapping), ← collapses or
+ * walks to the parent, → expands or walks to the first child, space toggles
+ * the whole subtree (including hidden descendants), and enter submits
+ * maximally compressed selected ranges.
  */
 
-import { getKeybindings, truncateToWidth, type Component } from "@earendil-works/pi-tui";
+import { getKeybindings, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 
 import { dim } from "../theme.ts";
 import type { TreeNode } from "../mode.ts";
@@ -31,7 +35,7 @@ export interface TreeSelectViewOptions {
 
 type GroupState = "selected" | "indeterminate" | "unselected";
 
-interface VisibleRow {
+export interface TreeRow {
 	node: TreeNode;
 	parent: string | undefined;
 	/** Whether each ancestor has a following sibling, root first. */
@@ -39,31 +43,190 @@ interface VisibleRow {
 	isLast: boolean;
 }
 
+/** Frontend-local folding state, row cursor, and viewport for a wire tree.
+ *  Groups start expanded. Navigation is parameterized (`wrap`) so tree_select
+ *  can wrap while the select card's single cursor clamps at the ends. */
+export class FoldableTree {
+	readonly #roots: TreeNode[];
+	readonly #expanded = new Set<string>();
+	#cursor = 0;
+	#viewportStart = 0;
+
+	constructor(roots: TreeNode[]) {
+		this.#roots = roots;
+		const expand = (nodes: TreeNode[]): void => {
+			for (const node of nodes) {
+				if (node.kind === "group") {
+					this.#expanded.add(node.id);
+					expand(node.children);
+				}
+			}
+		};
+		expand(roots);
+	}
+
+	get cursor(): number {
+		return this.#cursor;
+	}
+
+	set cursor(index: number) {
+		this.#cursor = index;
+	}
+
+	get viewportStart(): number {
+		return this.#viewportStart;
+	}
+
+	clamp(rows: TreeRow[]): void {
+		this.#cursor = Math.min(this.#cursor, Math.max(0, rows.length - 1));
+	}
+
+	visibleRows(): TreeRow[] {
+		const rows: TreeRow[] = [];
+		const walk = (nodes: TreeNode[], parent: string | undefined, ancestors: boolean[]): void => {
+			for (const [index, node] of nodes.entries()) {
+				const isLast = index === nodes.length - 1;
+				rows.push({ node, parent, ancestorHasNext: ancestors, isLast });
+				if (node.kind === "group" && this.#expanded.has(node.id)) {
+					walk(node.children, node.id, [...ancestors, !isLast]);
+				}
+			}
+		};
+		walk(this.#roots, undefined, []);
+		return rows;
+	}
+
+	moveUp(rows: TreeRow[], wrap: boolean): void {
+		if (rows.length === 0) return;
+		this.clamp(rows);
+		if (this.#cursor === 0) {
+			if (wrap) this.#cursor = rows.length - 1;
+		} else {
+			this.#cursor -= 1;
+		}
+		this.keepCursorVisible(rows.length);
+	}
+
+	moveDown(rows: TreeRow[], wrap: boolean): void {
+		if (rows.length === 0) return;
+		this.clamp(rows);
+		if (this.#cursor === rows.length - 1) {
+			if (wrap) this.#cursor = 0;
+		} else {
+			this.#cursor += 1;
+		}
+		this.keepCursorVisible(rows.length);
+	}
+
+	/** ←: fold an expanded group at the cursor, else walk to its parent. */
+	collapseOrParent(rows: TreeRow[]): void {
+		const row = rows[this.#cursor];
+		if (row === undefined) return;
+		if (row.node.kind === "group" && this.#expanded.has(row.node.id)) {
+			this.#expanded.delete(row.node.id);
+		} else if (row.parent !== undefined) {
+			const parent = rows.findIndex(candidate => candidate.node.id === row.parent);
+			if (parent >= 0) this.#cursor = parent;
+		}
+		const next = this.visibleRows();
+		this.clamp(next);
+		this.keepCursorVisible(next.length);
+	}
+
+	/** →: unfold a collapsed group at the cursor, else walk to its first child. */
+	expandOrChild(rows: TreeRow[]): void {
+		const row = rows[this.#cursor];
+		if (row === undefined) return;
+		if (row.node.kind === "group") {
+			if (!this.#expanded.has(row.node.id)) this.#expanded.add(row.node.id);
+			else if (this.#cursor + 1 < rows.length) this.#cursor += 1;
+		}
+		const next = this.visibleRows();
+		this.clamp(next);
+		this.keepCursorVisible(next.length);
+	}
+
+	/** Toggle the fold state of the group at the cursor (leaf is a no-op). */
+	toggleFold(rows: TreeRow[]): void {
+		const row = rows[this.#cursor];
+		if (row === undefined || row.node.kind !== "group") return;
+		if (this.#expanded.has(row.node.id)) this.#expanded.delete(row.node.id);
+		else this.#expanded.add(row.node.id);
+		const next = this.visibleRows();
+		this.clamp(next);
+		this.keepCursorVisible(next.length);
+	}
+
+	keepCursorVisible(rowCount: number): void {
+		this.#viewportStart = Math.min(this.#viewportStart, Math.max(0, rowCount - TREE_SELECT_VIEWPORT_ROWS));
+		if (this.#cursor < this.#viewportStart) this.#viewportStart = this.#cursor;
+		else if (this.#cursor >= this.#viewportStart + TREE_SELECT_VIEWPORT_ROWS) {
+			this.#viewportStart = this.#cursor - TREE_SELECT_VIEWPORT_ROWS + 1;
+		}
+	}
+
+	/** One formatted row. `mark` is the caller's optional selection mark
+	 *  (`[×]`/`[~]`/`[ ]`); the read-only display passes none. */
+	formatRow(row: TreeRow, cursor: boolean, mark: string | undefined, width: number): string {
+		const prefix = row.ancestorHasNext
+			.slice(1)
+			.map(hasNext => (hasNext ? "│  " : "   "))
+			.join("") + (row.ancestorHasNext.length > 0 ? `${row.isLast ? "└" : "├"}─ ` : "");
+		const markPart = mark === undefined ? "" : `${mark} `;
+		const expansion = row.node.kind === "group" ? (this.#expanded.has(row.node.id) ? "▾ " : "▸ ") : "  ";
+		const label = singleLine(row.node.label);
+		const detail = row.node.detail === undefined ? "" : dim(` — ${singleLine(row.node.detail)}`);
+		return truncateToWidth(` ${cursor ? "❯ " : "  "}${dim(prefix)}${markPart}${expansion}${label}${detail}`, width);
+	}
+}
+
+/** Render a foldable tree as a boxed, bounded viewport panel separate from
+ *  the card's body and answer controls. `showCursor` says whether the tree
+ *  region holds the card cursor; the viewport follows the cursor only then
+ *  (otherwise it keeps its last position). */
+export function renderBoxedTree(tree: FoldableTree, width: number, showCursor: boolean): string[] {
+	const rows = tree.visibleRows();
+	tree.clamp(rows);
+	if (showCursor) tree.keepCursorVisible(rows.length);
+	const innerWidth = Math.max(1, width - 4);
+	const lines: string[] = [dim(`┌${"─".repeat(Math.max(0, width - 2))}┐`)];
+	const start = tree.viewportStart;
+	const end = Math.min(start + TREE_SELECT_VIEWPORT_ROWS, rows.length);
+	for (let index = start; index < end; index++) {
+		const row = rows[index]!;
+		// formatRow's leading spacer is the card's one-cell gutter; inside the
+		// box the border padding supplies that cell.
+		const content = tree.formatRow(row, showCursor && index === tree.cursor, undefined, innerWidth + 1).slice(1);
+		const pad = " ".repeat(Math.max(0, innerWidth - visibleWidth(content)));
+		lines.push(`${dim("│")} ${content}${pad} ${dim("│")}`);
+	}
+	lines.push(dim(`└${"─".repeat(Math.max(0, width - 2))}┘`));
+	return lines;
+}
+
 export class TreeSelectView implements Component {
 	readonly focusable = true;
 	readonly #options: TreeSelectViewOptions;
 	readonly #onAnswer: (selected: string[]) => void;
 	readonly #selected = new Set<string>();
-	readonly #expanded = new Set<string>();
+	readonly #tree: FoldableTree;
 	readonly #nodes = new Map<string, TreeNode>();
 	readonly #groupLeaves = new Map<string, string[]>();
-	#cursor = 0;
-	#viewportStart = 0;
 
 	constructor(options: TreeSelectViewOptions, onAnswer: (selected: string[]) => void) {
 		this.#options = options;
 		this.#onAnswer = onAnswer;
-		const index = (nodes: TreeNode[], parent: string | undefined): void => {
+		this.#tree = new FoldableTree(options.roots);
+		const index = (nodes: TreeNode[]): void => {
 			for (const node of nodes) {
 				this.#nodes.set(node.id, node);
 				if (node.kind === "group") {
-					this.#expanded.add(node.id);
-					index(node.children, node.id);
+					index(node.children);
 					this.#groupLeaves.set(node.id, node.children.flatMap(child => this.#leafIds(child)));
 				}
 			}
 		};
-		index(options.roots, undefined);
+		index(options.roots);
 		for (const id of options.selected) {
 			const node = this.#nodes.get(id);
 			if (node?.kind === "leaf") this.#selected.add(id);
@@ -75,38 +238,27 @@ export class TreeSelectView implements Component {
 
 	handleInput(data: string): void {
 		const kb = getKeybindings();
-		const rows = this.#visibleRows();
+		const rows = this.#tree.visibleRows();
 		if (rows.length === 0) return;
-		this.#cursor = Math.min(this.#cursor, rows.length - 1);
+		this.#tree.clamp(rows);
 		if (kb.matches(data, "tui.select.up")) {
-			this.#cursor = this.#cursor === 0 ? rows.length - 1 : this.#cursor - 1;
-			this.#keepCursorVisible(rows.length);
+			this.#tree.moveUp(rows, true);
 			return;
 		}
 		if (kb.matches(data, "tui.select.down")) {
-			this.#cursor = this.#cursor === rows.length - 1 ? 0 : this.#cursor + 1;
-			this.#keepCursorVisible(rows.length);
+			this.#tree.moveDown(rows, true);
 			return;
 		}
-		const row = rows[this.#cursor]!;
 		if (kb.matches(data, "tui.editor.cursorLeft")) {
-			if (row.node.kind === "group" && this.#expanded.has(row.node.id)) {
-				this.#expanded.delete(row.node.id);
-			} else if (row.parent !== undefined) {
-				const parentIndex = rows.findIndex(candidate => candidate.node.id === row.parent);
-				if (parentIndex >= 0) this.#cursor = parentIndex;
-			}
-			this.#keepCursorVisible(this.#visibleRows().length);
+			this.#tree.collapseOrParent(rows);
 			return;
 		}
 		if (kb.matches(data, "tui.editor.cursorRight")) {
-			if (row.node.kind === "group") {
-				if (!this.#expanded.has(row.node.id)) this.#expanded.add(row.node.id);
-				else this.#cursor += 1; // an expanded group's first child is next
-			}
-			this.#keepCursorVisible(this.#visibleRows().length);
+			this.#tree.expandOrChild(rows);
 			return;
 		}
+		const row = rows[this.#tree.cursor];
+		if (row === undefined) return;
 		if (data === " ") {
 			this.#toggle(row.node);
 			return;
@@ -117,23 +269,33 @@ export class TreeSelectView implements Component {
 	invalidate(): void {}
 
 	render(width: number): string[] {
-		const rows = this.#visibleRows();
-		this.#cursor = Math.min(this.#cursor, rows.length - 1);
-		this.#keepCursorVisible(rows.length);
+		const rows = this.#tree.visibleRows();
+		this.#tree.clamp(rows);
+		this.#tree.keepCursorVisible(rows.length);
 		const rule = dim("─".repeat(Math.max(1, width)));
 		const lines: string[] = [rule, ` ${this.#options.title}`];
 		if (this.#options.streamLabel !== undefined) lines.push(dim(` from subagent: ${this.#options.streamLabel}`));
 		if (this.#options.detail !== undefined) {
 			for (const detail of this.#options.detail.split("\n")) lines.push(dim(` ${detail}`));
 		}
-		const end = Math.min(this.#viewportStart + TREE_SELECT_VIEWPORT_ROWS, rows.length);
-		for (let index = this.#viewportStart; index < end; index++) {
-			lines.push(truncateToWidth(this.#row(rows[index]!, index === this.#cursor), width));
+		const start = this.#tree.viewportStart;
+		const end = Math.min(start + TREE_SELECT_VIEWPORT_ROWS, rows.length);
+		for (let index = start; index < end; index++) {
+			const row = rows[index]!;
+			lines.push(this.#tree.formatRow(row, index === this.#tree.cursor, this.#mark(row), width));
 		}
-		const status = ` (${this.#cursor + 1}/${rows.length}) · ${this.#selected.size} ${this.#selected.size === 1 ? "leaf" : "leaves"} selected · ↑/↓ move · ←/→ fold · space toggles · enter sends`;
+		const cursor = this.#tree.cursor;
+		const status = ` (${cursor + 1}/${rows.length}) · ${this.#selected.size} ${this.#selected.size === 1 ? "leaf" : "leaves"} selected · ↑/↓ move · ←/→ fold · space toggles · enter sends`;
 		lines.push(truncateToWidth(dim(status), width));
 		lines.push(rule);
 		return lines;
+	}
+
+	#mark(row: TreeRow): string {
+		const state = row.node.kind === "leaf"
+			? this.#selected.has(row.node.id) ? "selected" : "unselected"
+			: this.#groupState(row.node.id);
+		return state === "selected" ? "[×]" : state === "indeterminate" ? "[~]" : "[ ]";
 	}
 
 	#leafIds(node: TreeNode): string[] {
@@ -175,43 +337,5 @@ export class TreeSelectView implements Component {
 			return node.children.flatMap(ranges);
 		};
 		return this.#options.roots.flatMap(ranges);
-	}
-
-	#visibleRows(): VisibleRow[] {
-		const rows: VisibleRow[] = [];
-		const walk = (nodes: TreeNode[], parent: string | undefined, ancestors: boolean[]): void => {
-			for (const [index, node] of nodes.entries()) {
-				const isLast = index === nodes.length - 1;
-				rows.push({ node, parent, ancestorHasNext: ancestors, isLast });
-				if (node.kind === "group" && this.#expanded.has(node.id)) {
-					walk(node.children, node.id, [...ancestors, !isLast]);
-				}
-			}
-		};
-		walk(this.#options.roots, undefined, []);
-		return rows;
-	}
-
-	#keepCursorVisible(rowCount: number): void {
-		this.#viewportStart = Math.min(this.#viewportStart, Math.max(0, rowCount - TREE_SELECT_VIEWPORT_ROWS));
-		if (this.#cursor < this.#viewportStart) this.#viewportStart = this.#cursor;
-		else if (this.#cursor >= this.#viewportStart + TREE_SELECT_VIEWPORT_ROWS) {
-			this.#viewportStart = this.#cursor - TREE_SELECT_VIEWPORT_ROWS + 1;
-		}
-	}
-
-	#row(row: VisibleRow, cursor: boolean): string {
-		const prefix = row.ancestorHasNext
-			.slice(1)
-			.map(hasNext => (hasNext ? "│  " : "   "))
-			.join("") + (row.ancestorHasNext.length > 0 ? `${row.isLast ? "└" : "├"}─ ` : "");
-		const state = row.node.kind === "leaf"
-			? this.#selected.has(row.node.id) ? "selected" : "unselected"
-			: this.#groupState(row.node.id);
-		const mark = state === "selected" ? "[×]" : state === "indeterminate" ? "[~]" : "[ ]";
-		const expansion = row.node.kind === "group" ? (this.#expanded.has(row.node.id) ? "▾ " : "▸ ") : "  ";
-		const label = singleLine(row.node.label);
-		const detail = row.node.detail === undefined ? "" : dim(` — ${singleLine(row.node.detail)}`);
-		return ` ${cursor ? "❯ " : "  "}${dim(prefix)}${mark} ${expansion}${label}${detail}`;
 	}
 }

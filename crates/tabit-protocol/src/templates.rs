@@ -22,6 +22,13 @@
 //!   a compressed range selecting all its descendant leaves, never an
 //!   independently selectable group object.
 //!
+//! The select pair also accepts an optional read-only [`DisplayBlock`]
+//! (currently a [`DisplayBlock::Tree`] forest) shown with the question —
+//! e.g. the tree of staged changes awaiting a yes/no decision. Its data is
+//! presentation only and never contributes to the answer; folding and
+//! navigation are frontend-local. A select card's answer shape is
+//! unchanged whether or not a display block is present.
+//!
 //! The `native:` prefix names the renderer's obligation (every
 //! conforming frontend renders it), not the ship vehicle — extension
 //! widgets are equally prebuilt; they ship with the extension
@@ -37,6 +44,14 @@ where
     D: Deserializer<'de>,
 {
     String::deserialize(deserializer).map(Some)
+}
+
+/// An optional display block is absent or a block, never JSON null.
+fn deserialize_optional_block<'de, D>(deserializer: D) -> Result<Option<DisplayBlock>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    DisplayBlock::deserialize(deserializer).map(Some)
 }
 
 /// The well-known widget type names.
@@ -81,6 +96,14 @@ pub struct SelectOneCard {
     pub options: Vec<SelectOption>,
     /// Whether an optional free-text answer/explanation is invited.
     pub free_text: bool,
+    /// Optional read-only presentation shown with the question. It never
+    /// contributes to the answer.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_block",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display: Option<DisplayBlock>,
 }
 
 /// The `native:select_any` request payload: select zero or more
@@ -96,6 +119,14 @@ pub struct SelectAnyCard {
     pub options: Vec<SelectOption>,
     /// Whether an optional free-text answer/explanation is invited.
     pub free_text: bool,
+    /// Optional read-only presentation shown with the question. It never
+    /// contributes to the answer.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_block",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display: Option<DisplayBlock>,
 }
 
 /// One node in a tree-select forest. Every node has an id so selection
@@ -176,6 +207,37 @@ impl TreeNode {
             }
         }
         Ok(())
+    }
+}
+
+/// A read-only presentation block attached to a select card. Its data is
+/// informational only and never enters the answer; folding and navigation
+/// are frontend-local.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DisplayBlock {
+    /// An ordered read-only forest, reusing the [`TreeNode`] shape. Node ids
+    /// are structural identifiers here, never selection ranges.
+    Tree { roots: Vec<TreeNode> },
+}
+
+impl DisplayBlock {
+    /// Validate the block's structure: nonempty roots, nonempty unique node
+    /// ids, and nonempty groups. Malformed blocks are rejected rather than
+    /// rendered empty.
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Tree { roots } => {
+                if roots.is_empty() {
+                    return Err("a display tree must have at least one root".to_string());
+                }
+                let mut ids = std::collections::HashSet::new();
+                for root in roots {
+                    root.validate(&mut ids)?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 

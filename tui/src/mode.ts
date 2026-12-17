@@ -58,6 +58,10 @@ export type TreeNode =
 	| { kind: "leaf"; id: string; label: string; detail?: string }
 	| { kind: "group"; id: string; label: string; detail?: string; children: TreeNode[] };
 
+/** A read-only presentation block attached to a select card. Its data never
+ *  enters the answer; folding and navigation are frontend-local. */
+export type DisplayBlock = { kind: "tree"; roots: TreeNode[] };
+
 interface InteractionCardBase {
 	id: string;
 	title: string;
@@ -73,11 +77,14 @@ export type InteractionCard =
 		/** Option labels in wire order; the answer indexes into these. */
 		options: string[];
 		freeText: boolean;
+		/** Optional read-only display shown with the question. */
+		display?: DisplayBlock;
 	  })
 	| (InteractionCardBase & {
 		kind: "note";
 		uiType: "native:select_one" | "native:select_any";
 		body: string;
+		display?: DisplayBlock;
 	  })
 	| (InteractionCardBase & {
 		kind: "tree-select";
@@ -1547,14 +1554,39 @@ function parseCard(id: string, uiType: string, payload: unknown): InteractionCar
 	const freeText = p.free_text === true;
 	// A card with neither options nor free text has no answer path.
 	if (options.length === 0 && !freeText) return undefined;
+	// An attached display block is read-only, but a malformed one must not be
+	// silently dropped: the user would be answering without seeing the content
+	// the asker attached. Reject the whole card instead of fabricating an answer.
+	let display: DisplayBlock | undefined;
+	if (p.display !== undefined) {
+		display = parseDisplayBlock(p.display);
+		if (display === undefined) return undefined;
+	}
 	const base = {
 		id,
 		uiType: uiType as "native:select_one" | "native:select_any",
 		title: typeof p.title === "string" ? p.title : "(untitled ask)",
 		body: typeof p.body === "string" ? p.body : "",
+		...(display !== undefined ? { display } : {}),
 	};
 	if (options.length === 0) return { ...base, kind: "note" };
 	return { ...base, kind: "choice", options, freeText };
+}
+
+/** Strict parse of an optional select-card display block: an unknown kind, an
+ *  unknown field, empty roots, or a malformed node rejects the block (and the
+ *  card). */
+function parseDisplayBlock(value: unknown): DisplayBlock | undefined {
+	if (typeof value !== "object" || value === null) return undefined;
+	const block = value as Record<string, unknown>;
+	if (block.kind !== "tree") return undefined;
+	if (Object.keys(block).some(key => !["kind", "roots"].includes(key))) return undefined;
+	if (!Array.isArray(block.roots) || block.roots.length === 0) return undefined;
+	const ids = new Set<string>();
+	for (const node of block.roots) {
+		if (!parseTreeNode(node, ids)) return undefined;
+	}
+	return { kind: "tree", roots: block.roots as TreeNode[] };
 }
 
 function parseTreeSelectCard(id: string, payload: unknown): InteractionCard | undefined {
