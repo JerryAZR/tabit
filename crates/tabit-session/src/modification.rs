@@ -94,6 +94,36 @@ impl BuilderNode {
             child.number_groups(next);
         }
     }
+
+    /// Collapse a chain of single-child directory groups into one row: a
+    /// directory whose only entry is another directory contributes one path
+    /// segment (`src/` + `core/` → `src/core/`). Filesystem projection is a
+    /// producer concern; the renderer stays faithful to whatever forest it is
+    /// given. Run this before `number_groups` so ranges are assigned to the
+    /// compacted groups.
+    fn compact(&mut self) {
+        let Self::Group {
+            label, children, ..
+        } = self
+        else {
+            return;
+        };
+        for child in children.iter_mut() {
+            child.compact();
+        }
+        while children.len() == 1 && matches!(children.first(), Some(BuilderNode::Group { .. })) {
+            let Some(BuilderNode::Group {
+                label: child_label,
+                children: grand_children,
+                ..
+            }) = children.pop()
+            else {
+                break;
+            };
+            label.push_str(&child_label);
+            *children = grand_children;
+        }
+    }
 }
 
 /// Build the approval card for only the ask subset. All ask paths start
@@ -159,6 +189,9 @@ pub(crate) fn approval_card(
         }
     }
     let mut next_group = 0;
+    for root in &mut roots {
+        root.compact();
+    }
     for root in &mut roots {
         root.number_groups(&mut next_group);
     }
@@ -236,5 +269,57 @@ mod tests {
             .expect("initial ranges");
         assert!(selected.contains("m4"));
         assert!(selected.contains("m5"));
+    }
+
+    #[test]
+    fn single_child_directory_chains_compact_into_one_group_row() {
+        let card = approval_card(
+            "python-ext",
+            0,
+            0,
+            &[
+                (0, "/work/src/core/engine.py".to_string()),
+                (1, "/work/src/core/state.py".to_string()),
+            ],
+        );
+        card.validate().expect("valid tree");
+        assert_eq!(card.roots.len(), 1);
+        assert_eq!(card.roots[0].id(), "/");
+        let json = serde_json::to_string(&card).expect("serialize");
+        // The single-child chain / → work/ → src/ → core/ is one visible row.
+        assert!(
+            json.contains("\"label\":\"/work/src/core/\""),
+            "chain must compact into one label: {json}"
+        );
+        for intermediate in ["work/", "src/", "core/"] {
+            assert!(
+                !json.contains(&format!("\"label\":\"{intermediate}\"")),
+                "{intermediate} must not remain as its own group: {json}"
+            );
+        }
+        // The compacted root range still selects both leaves.
+        let selected = card
+            .expand_selection(&card.selected)
+            .expect("initial ranges");
+        assert_eq!(selected.len(), 2);
+        assert!(selected.contains(&leaf_id(0)) && selected.contains(&leaf_id(1)));
+    }
+
+    #[test]
+    fn sibling_groups_stop_compaction_and_leaves_never_merge() {
+        let card = approval_card(
+            "python-ext",
+            0,
+            0,
+            &[
+                (0, "/work/a/one.py".to_string()),
+                (1, "/work/b/two.py".to_string()),
+            ],
+        );
+        let json = serde_json::to_string(&card).expect("serialize");
+        // / and work/ compact to /work/; the two children keep their own rows.
+        assert!(json.contains("\"label\":\"/work/\""), "{json}");
+        assert!(json.contains("\"label\":\"a/\""), "{json}");
+        assert!(json.contains("\"label\":\"b/\""), "{json}");
     }
 }
