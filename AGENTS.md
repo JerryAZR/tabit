@@ -53,8 +53,6 @@ docs carry the cross-cutting contracts:
   change-set contract. The core `python` tool (in `tabit-tools`) spawns it,
   authorizes the whole change set all-or-none through the host services, and
   applies it.
-- `tabit-ext-python` — the earlier Monty scripting extension, superseded by
-  the core tool + `m-python` worker (kept until retirement)
 - `tabit-app` — the composition root as a library (`EMBEDDING.md` is
   the embedder contract)
 - `tabit-core` — the headless backend binary; frontends spawn it,

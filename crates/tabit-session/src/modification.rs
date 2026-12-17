@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn paths_form_a_valid_select_all_tree() {
         let card = approval_card(
-            "python-ext",
+            "python",
             1,
             2,
             &[
@@ -311,14 +311,14 @@ mod tests {
         assert!(text.contains("src/"));
         assert!(text.contains("docs/"));
         assert!(
-            text.contains("python-ext requests approval for 3 location(s); 1 allowed and 2 denied")
+            text.contains("python requests approval for 3 location(s); 1 allowed and 2 denied")
         );
     }
 
     #[test]
     fn windows_paths_and_directory_self_entries_keep_distinct_shapes() {
         let card = approval_card(
-            "python-ext",
+            "python",
             0,
             0,
             &[
@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn single_child_directory_chains_compact_into_one_group_row() {
         let card = approval_card(
-            "python-ext",
+            "python",
             0,
             0,
             &[
@@ -381,7 +381,7 @@ mod tests {
     #[test]
     fn sibling_groups_stop_compaction_and_leaves_never_merge() {
         let card = approval_card(
-            "python-ext",
+            "python",
             0,
             0,
             &[

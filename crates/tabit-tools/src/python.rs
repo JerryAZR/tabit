@@ -876,6 +876,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancellation_kills_the_running_worker_without_applying_changes() {
+        let work = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeServices::new(ChangeSetDecision::Apply { note: None }));
+        let services: Arc<dyn HostServices> = fake.clone();
+        let mut ctx = context(work.path(), services);
+        let token = tokio_util::sync::CancellationToken::new();
+        ctx.insert(token.clone());
+        let cancel = token.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            cancel.cancel();
+        });
+        let error = run_python(
+            &worker_bin(),
+            &mut ctx,
+            "code",
+            "from pathlib import Path\nPath('staged.txt').write_text('x')\nimport time\nwhile True:\n    time.sleep(0.05)\n",
+            None,
+        )
+        .await
+        .expect_err("cancellation kills the worker");
+        canceller.join().expect("canceller");
+        assert!(error.to_string().contains("interrupted before"), "{error}");
+        assert!(!work.path().join("staged.txt").exists());
+        assert!(fake.seen.lock().expect("seen lock").is_empty());
+    }
+
+    #[tokio::test]
     async fn pre_cancelled_token_does_not_spawn_the_worker() {
         let work = tempfile::tempdir().unwrap();
         let fake = Arc::new(FakeServices::new(ChangeSetDecision::Apply { note: None }));

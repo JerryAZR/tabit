@@ -515,17 +515,21 @@ re-measures against known intent rather than discovering it.
   relay's 404 unknown-path and 400 unreadable-body arms (an HTTP
   client that posts a body the server cannot read is not stageable
   through tiny_http itself).
-- `tabit-ext-python` / `python-ext` — 61 focused tests drive real
-  Monty execution and virtual-fs overlays: output and exceptions,
-  resource limits, local imports/scans, file modes, no-op elimination,
-  whiteouts, directory merges, rename chains, atomic move denial, and
-  ordered application. Two real-backend tests in `extension_tools.rs`
-  mount the actual binary, exercise workspace cwd + native tree
-  authorization + per-path host results, and prove cancellation never
-  applies a staged write. The next coverage pass should pay particular
-  attention to host I/O failure arms and platform-specific metadata;
-  unsupported environment/clock/entropy/sleep calls are intentional
-  errors, not uncovered fallback paths.
+- `m-python` / core `python` tool — the worker's 36 tests cover real
+  Monty execution and the purpose-built staged overlay (output and
+  exceptions, local imports/scans, file modes, whiteouts, directory
+  merges, rename-as-diff, quota/limits, plan ordering/validation, CLI
+  exit codes), plus the practical-workload and pinned-limitation suites.
+  `tabit-python-plan` covers the shared plan contract; `tabit-session`
+  covers all-or-none change-set authorization (static allow, static
+  deny, select-one display card with auto-allowed collapsed groups,
+  no-UI/dismissed/malformed/denied fail-closed); `tabit-tools` drives
+  the real worker through the tool (code/file modes, apply, deny,
+  exception-with-plan, timeout, cancellation, pre-cancel, partial apply,
+  symlink protection); `extension_tools.rs` proves the real backend path
+  for apply and deny. Residue: Unix-only symlink cases (cfg-gated),
+  mid-apply I/O failure arms beyond the unit path, and the packed-Linux
+  binary smoke (covered by pack.ts in release CI, not the gate).
 - The SDK example bins (`skillship-ext`, the task-2 roster): their
   process shape is exercised by the e2e; the relay's
   `lmstudio-ext` debug env knobs (port/upstream overrides) are
