@@ -1,6 +1,6 @@
 # tabit-agent
 
-`tabit` — the alt-screen terminal frontend for the [tabit](https://github.com/JerryAZR/tabit) agent stack. The npm package is the complete app: the TUI plus the lockstepped `tabit-core` backend binary for your platform (installed automatically via per-platform optional packages).
+`tabit` — the alt-screen terminal frontend for the [tabit](https://github.com/JerryAZR/tabit) agent stack. The npm package is the complete app: the TUI plus the lockstepped `tabit-core` backend and `m-python` worker binaries for your platform (installed automatically via per-platform optional packages).
 
 ## Install
 

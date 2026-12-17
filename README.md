@@ -48,8 +48,10 @@ catalog and provider-configuration design.
   interaction prompts, model/thinking pickers, login/logout, clipboard image
   attachments, session-tree checkout, and focused subagent streams. Built on
   stock `pi-tui` and plain Node; see [tui/README.md](tui/README.md).
-- **Headless backend (`tabit-core`)** — print mode for one-shot prompts and
-  JSONL over stdio for frontends; see [FRONTEND.md](FRONTEND.md).
+- **Headless backend (`tabit-core` + `m-python`)** — print mode for one-shot
+  prompts and JSONL over stdio for frontends, with the built-in sandboxed
+  `python` tool (Monty subset) staged and authorized through the core; see
+  [FRONTEND.md](FRONTEND.md) and [TOOLS.md](TOOLS.md).
 - **Embeddable Rust stack** — provider clients, the agent engine, durable
   sessions, compaction, skills, tools, permissions, extensions, and
   subprocess subagents; see [EMBEDDING.md](EMBEDDING.md).
@@ -58,9 +60,13 @@ For headless use without the TUI:
 
 ```sh
 cargo install tabit-core
+cargo install --path crates/m-python   # optional: the python tool's worker
 tabit-core -p "explain this repository"
 tabit-core --continue -p "now summarize the important modules"
 ```
+
+The `python` tool is mounted only when the `m-python` worker sits next to
+the `tabit-core` binary (both install into the same Cargo bin directory).
 
 ## Crate map
 
@@ -83,7 +89,11 @@ The tabit stack:
   substrate.
 - **`tabit-session`** — persistent agent sessions, compaction, skills,
   attachments, and subagents.
-- **`tabit-tools`** — the coding tools (`read`, `write`, `edit`, `bash`).
+- **`tabit-tools`** — the coding tools (`read`, `write`, `edit`, `bash`,
+  `python`).
+- **`m-python` / `tabit-python-plan`** — the standalone killable Monty
+  Python-subset worker (staged workspace overlay + `plan.json`) and its shared
+  change-set contract.
 - **`tabit-gate`** — the default permission gate (heuristic policy, pure
   core).
 - **`tabit-ext` / `tabit-ext-sdk` / `tabit-ext-install`** — the extension
