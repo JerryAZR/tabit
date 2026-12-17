@@ -61,6 +61,29 @@ pub enum ModificationDecision {
     Deny { reason: Option<String> },
 }
 
+/// One requested filesystem change in an all-or-none change set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeSetEntry {
+    /// The changed location (workspace-relative or absolute).
+    pub path: String,
+    /// Presentation detail for the approval tree (e.g. "write", "delete").
+    pub detail: String,
+}
+
+/// The all-or-none decision for a change set. `Apply` applies the whole set;
+/// `Deny` applies nothing. `note` is the user's free-text answer when one was
+/// given (e.g. a denial reason that shapes the model's retry).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeSetDecision {
+    Apply {
+        note: Option<String>,
+    },
+    Deny {
+        reason: String,
+        note: Option<String>,
+    },
+}
+
 /// The envelope's dispatch surface. One capability per run; verbs
 /// are fixed and typed (the task-5 ruling) — a new verb is a new
 /// trait method riding the protocol version bump.
@@ -85,6 +108,19 @@ pub trait HostServices: Send + Sync {
         caller: &str,
         paths: Vec<String>,
     ) -> BoxFuture<'static, Result<Vec<ModificationDecision>, String>>;
+
+    /// Authorize one all-or-none change set (e.g. a staged Python script's
+    /// diff). Every entry is evaluated against the write policy and the
+    /// session cwd; any static deny denies the whole set without asking.
+    /// Static allows need no prompt; otherwise one select-one card carries
+    /// the whole change tree (auto-allowed branches initially collapsed).
+    /// `Err` means the request itself failed; the caller must apply nothing.
+    fn authorize_change_set(
+        &self,
+        caller: &str,
+        summary: String,
+        entries: Vec<ChangeSetEntry>,
+    ) -> BoxFuture<'static, Result<ChangeSetDecision, String>>;
 }
 
 /// The `model_prompt` request, as the host services it (the wire

@@ -53,19 +53,32 @@ pub struct Execution {
     pub discard_changes: bool,
 }
 
-/// Execute `code` against the namespace and staging overlay.
+/// Execute `code` against the namespace and staging overlay with the
+/// default `main.py` script name.
 pub fn execute(code: String, ns: &Namespace, staged: &mut StagedWorkspace) -> Execution {
+    execute_named(code, "main.py", ns, staged)
+}
+
+/// Execute `code` with an explicit script name for tracebacks, `__file__`, and
+/// `sys.argv[0]` (the file's basename in file mode).
+pub fn execute_named(
+    code: String,
+    script_name: &str,
+    ns: &Namespace,
+    staged: &mut StagedWorkspace,
+) -> Execution {
     let limits = ResourceLimits::default()
         .max_feed_duration(Duration::from_secs(5))
         .max_turn_duration(Duration::from_secs(5))
         .max_recursion_depth(256)
         .max_suspensions(1_024)
         .max_memory(EXECUTION_MEMORY_BYTES);
-    drive_python(code, ns, staged, limits)
+    drive_python(code, script_name, ns, staged, limits)
 }
 
 fn drive_python(
     code: String,
+    script_name: &str,
     ns: &Namespace,
     staged: &mut StagedWorkspace,
     limits: ResourceLimits,
@@ -77,7 +90,7 @@ fn drive_python(
         random_start: RandomStart::System,
         ..OsPolicy::default()
     };
-    let runner = match MontyRun::new(code, "main.py", vec![], CompileOptions::default()) {
+    let runner = match MontyRun::new(code, script_name, vec![], CompileOptions::default()) {
         Ok(mut runner) => {
             runner.set_cwd(ns.workdir_virtual());
             runner.with_os_policy(policy)

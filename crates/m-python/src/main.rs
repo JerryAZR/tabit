@@ -8,7 +8,9 @@
 
 use std::{fs, path::PathBuf, process::ExitCode};
 
-use m_python::{EXECUTION_MEMORY_BYTES, Plan, StagedWorkspace, execute, namespace::Namespace};
+use m_python::{
+    EXECUTION_MEMORY_BYTES, StagedWorkspace, build_plan, execute_named, namespace::Namespace,
+};
 
 #[global_allocator]
 static ALLOCATOR: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
@@ -16,6 +18,7 @@ static ALLOCATOR: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
 struct Args {
     state: PathBuf,
     code: String,
+    script_name: String,
 }
 
 fn main() -> ExitCode {
@@ -43,14 +46,14 @@ fn run() -> Result<ExitCode, String> {
     ))
     .map_err(|error| error.to_string())?;
 
-    let execution = execute(args.code, &ns, &mut staged);
+    let execution = execute_named(args.code, &args.script_name, &ns, &mut staged);
 
     if !execution.success {
         eprintln!("{}", execution.outcome);
     }
 
     if !execution.discard_changes {
-        let plan = Plan::build(
+        let plan = build_plan(
             staged.workdir(),
             staged.upper_root(),
             staged.whiteouts_root(),
@@ -96,14 +99,25 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     let state = state.ok_or("--state <dir> is required")?;
-    let code = match (code, script) {
-        (Some(code), None) => code,
-        (None, Some(path)) => fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?,
+    let (code, script_name) = match (code, script) {
+        (Some(code), None) => (code, "main.py".to_string()),
+        (None, Some(path)) => {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "main.py".to_string());
+            let code = fs::read_to_string(&path)
+                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+            (code, name)
+        }
         (Some(_), Some(_)) => return Err("-c and a script file are mutually exclusive".to_string()),
         (None, None) => return Err("provide -c <source> or a script file".to_string()),
     };
-    Ok(Args { state, code })
+    Ok(Args {
+        state,
+        code,
+        script_name,
+    })
 }
 
 /// The state directory must be fresh: create it if missing, refuse a

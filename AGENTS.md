@@ -47,10 +47,14 @@ docs carry the cross-cutting contracts:
   catcher, never a security boundary
 - `tabit-ext` / `tabit-ext-sdk` / `tabit-ext-install` — the extension
   host / guest SDK / installer (`EXTENSIONS.md` is the contract)
-- `tabit-ext-python` — the official Monty Python-subset scripting
-  extension, with fresh staged filesystem overlays and core-mediated
-  modification authorization (its README owns compatibility and
-  overlay semantics)
+- `m-python` — the standalone, killable Monty Python-subset worker: reads
+  the host read-only, stages writes in a fresh overlay, publishes the
+  effective change set as `plan.json`; `tabit-python-plan` is its shared
+  change-set contract. The core `python` tool (in `tabit-tools`) spawns it,
+  authorizes the whole change set all-or-none through the host services, and
+  applies it.
+- `tabit-ext-python` — the earlier Monty scripting extension, superseded by
+  the core tool + `m-python` worker (kept until retirement)
 - `tabit-app` — the composition root as a library (`EMBEDDING.md` is
   the embedder contract)
 - `tabit-core` — the headless backend binary; frontends spawn it,

@@ -218,6 +218,15 @@ impl HostServices for FakeServices {
     {
         Box::pin(async { Err("no scripted modification authorization".to_string()) })
     }
+
+    fn authorize_change_set(
+        &self,
+        _caller: &str,
+        _summary: String,
+        _entries: Vec<tabit_engine::tool::services::ChangeSetEntry>,
+    ) -> BoxFuture<'static, Result<tabit_engine::tool::services::ChangeSetDecision, String>> {
+        Box::pin(async { Err("no scripted change-set authorization".to_string()) })
+    }
 }
 
 #[tokio::test]

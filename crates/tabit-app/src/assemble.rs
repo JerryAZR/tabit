@@ -280,13 +280,19 @@ fn assemble_session(
 /// ToolContext) plus the skill tool, except the subagent tool.
 /// The coding tools every assembly starts from.
 fn coding_tools() -> Vec<tabit_engine::tool::DynamicTool> {
-    vec![
+    let mut tools = vec![
         dynamic_contextual(tabit_tools::Read),
         dynamic_contextual(tabit_tools::Write),
         dynamic_contextual(tabit_tools::Edit),
         tabit_tools::shell_tool(),
         tabit_session::skills::skill_tool(),
-    ]
+    ];
+    // The Python tool mounts only when its sibling worker exists (resolved at
+    // initialization); a missing worker leaves the tool unregistered.
+    if let Some(python) = tabit_tools::python_tool() {
+        tools.push(python);
+    }
+    tools
 }
 
 /// The core toolset every assembly starts from: the coding tools

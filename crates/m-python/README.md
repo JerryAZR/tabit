@@ -111,6 +111,9 @@ Python 3.14 subset.
 - Iterating a freshly opened file (`for line in f`, `list(f)`) raises
   `NotImplementedError` in the sync context. Use `f.seek(0)` first, or
   `Path.read_text().splitlines()`.
+- `sys.argv` holds only the script basename (`job.py` for file mode,
+  `main.py` for `-c`); Monty 1.7.0 has no host-supplied script arguments.
+  Local module imports still work.
 - Missing modules include `textwrap`, `string`, `shutil`.
 - Exclusive-create (`x`) open mode and some update (`+`) modes are not offered.
 - `os.environ` is a fresh snapshot dict per access: writes do not persist, and

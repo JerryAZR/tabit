@@ -1,0 +1,18 @@
+[package]
+name = "tabit-python-plan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The m-python worker's effective change-set contract (plan.json): shared by the worker and the core tool."
+
+[lints]
+workspace = true
+
+[lib]
+name = "tabit_python_plan"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

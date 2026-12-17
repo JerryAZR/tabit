@@ -35,11 +35,13 @@ use tabit_engine::agent::{Agent, MultiTurnStreamItem};
 use tabit_engine::streaming::StreamingPrompt as _;
 use tabit_engine::tool::interaction::{InteractionOutcome, UserInteraction};
 use tabit_engine::tool::services::{
-    HostServices, ModelPromptOk, ModelPromptRequest, ModificationDecision, ServiceUsage,
-    WritePolicy, WritePolicyResolver,
+    ChangeSetDecision, ChangeSetEntry, HostServices, ModelPromptOk, ModelPromptRequest,
+    ModificationDecision, ServiceUsage, WritePolicy, WritePolicyResolver,
 };
 use tabit_protocol::ModelSelection;
-use tabit_protocol::templates::{TreeSelectAnswer, ui};
+use tabit_protocol::templates::{
+    DisplayBlock, SelectAnswer, SelectOneCard, SelectOption, TreeSelectAnswer, ui,
+};
 use tabit_providers::completion::Usage;
 
 use crate::session::ModelFactory;
@@ -303,6 +305,101 @@ impl HostServices for ExtensionServices {
                 }
             }
             Ok(decisions)
+        })
+    }
+
+    fn authorize_change_set(
+        &self,
+        caller: &str,
+        summary: String,
+        entries: Vec<ChangeSetEntry>,
+    ) -> BoxFuture<'static, Result<ChangeSetDecision, String>> {
+        let resolver = self.write_policy.clone();
+        let cwd = self.cwd.clone();
+        let interaction = self.interaction.clone();
+        let caller = caller.to_string();
+        Box::pin(async move {
+            if entries.is_empty() {
+                return Ok(ChangeSetDecision::Apply { note: None });
+            }
+            if entries.iter().any(|entry| entry.path.is_empty()) {
+                return Err("change-set paths must not be empty".to_string());
+            }
+            let Some(resolver) = resolver else {
+                return Err("no write policy resolver is attached to this session".to_string());
+            };
+
+            // Evaluate every path's static policy first: any deny aborts the
+            // whole set without prompting (all-or-none).
+            let mut display_entries: Vec<(String, String, bool)> =
+                Vec::with_capacity(entries.len());
+            let mut ask = false;
+            for entry in entries {
+                let path = Path::new(&entry.path);
+                let resolved = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    cwd.join(path)
+                };
+                let resolved = resolved.to_string_lossy().into_owned();
+                let check = resolver.check_write(&resolved);
+                match check.policy {
+                    WritePolicy::Allow => display_entries.push((entry.path, entry.detail, true)),
+                    WritePolicy::Ask => {
+                        ask = true;
+                        display_entries.push((entry.path, entry.detail, false));
+                    }
+                    WritePolicy::Deny => {
+                        let reason = check.reason.unwrap_or_else(|| {
+                            format!("modification denied by policy: {resolved}")
+                        });
+                        return Ok(ChangeSetDecision::Deny { reason, note: None });
+                    }
+                }
+            }
+            if !ask {
+                return Ok(ChangeSetDecision::Apply { note: None });
+            }
+            let Some(interaction) = interaction else {
+                return Ok(ChangeSetDecision::Deny {
+                    reason: "modification approval requires an interactive frontend".to_string(),
+                    note: None,
+                });
+            };
+            let (roots, collapsed) = crate::modification::change_set_display(&display_entries);
+            let card = SelectOneCard {
+                title: format!("Apply {caller} changes?"),
+                body: summary,
+                options: vec![SelectOption::new("Apply"), SelectOption::new("Deny")],
+                free_text: true,
+                display: Some(DisplayBlock::Tree { roots, collapsed }),
+            };
+            let payload = serde_json::to_value(card)
+                .map_err(|error| format!("cannot serialize approval card: {error}"))?;
+            let outcome = interaction.request(ui::SELECT_ONE, payload).await;
+            match outcome {
+                InteractionOutcome::Dismissed => Ok(ChangeSetDecision::Deny {
+                    reason: "modification approval was dismissed".to_string(),
+                    note: None,
+                }),
+                InteractionOutcome::Answered(answer) => {
+                    let Ok(answer) = serde_json::from_value::<SelectAnswer>(answer) else {
+                        return Ok(ChangeSetDecision::Deny {
+                            reason: "malformed approval answer".to_string(),
+                            note: None,
+                        });
+                    };
+                    let note = answer.text.filter(|text| !text.is_empty());
+                    if matches!(answer.selected.as_slice(), [only] if only == "Apply") {
+                        Ok(ChangeSetDecision::Apply { note })
+                    } else {
+                        Ok(ChangeSetDecision::Deny {
+                            reason: "changes were not approved".to_string(),
+                            note,
+                        })
+                    }
+                }
+            }
         })
     }
 }

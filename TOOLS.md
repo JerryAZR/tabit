@@ -19,9 +19,9 @@ hooks; providers never serialize it.
 
 ## `tool_result.details` by tool name
 
-Today's producers — `read` and `write` emit no cargo (their
-`content` is the whole story); unknown names have no cargo by
-definition.
+Today's producers — `read`, `write`, and `python` emit no cargo
+except the overflow-spill shape below (their `content` is the whole
+story); unknown names have no cargo by definition.
 
 ### `edit`
 
@@ -101,6 +101,30 @@ internally-tagged status (`{"status":"failed","exit_code":n}`) and the
 prose (already in
 `content`) names it; signal kills have no code at all.
 
+### `python`
+
+Cargo only when output was truncated and spilled: the same keys as
+`bash` (`truncated`, `output_lines`, `total_lines`, `omitted_lines`,
+`total_bytes`, `spill_path`, with a `tabit-python-…` spill file).
+`content` carries stdout, a separated `--- stderr ---` section when
+present, and the change-set outcome (`Applied N changes.`, a user note,
+or the denial reason).
+
+The core `python` tool runs a Python-subset script through the sibling
+`m-python` worker: `mode` is `code` (payload is source) or `file`
+(payload is a script path, relative to the session cwd). The worker
+reads the host read-only, stages writes under the workspace, and the
+tool authorizes the whole staged change set all-or-none — any static
+policy deny aborts it without a card; when every path is statically
+allowed no card is shown; otherwise one `native:select_one` card carries
+the change tree as a read-only `display` block (`Apply`/`Deny`, optional
+note). Auto-allowed leaves are labelled and auto-allowed-only groups
+start collapsed. Host application follows the plan order (deletes
+deepest-first, mkdirs shallowest-first, then writes) with no rollback
+pretence. The sibling worker is resolved at registration; when absent
+the tool is not mounted. `sys.argv` holds only the script basename
+(Monty 1.7.0 has no host-supplied script arguments).
+
 ### `subagent`
 
 The child-session facts of one delegation, on the completed arm.
@@ -173,10 +197,14 @@ ranges. The card is one vertical cursor: ↑ from the first option enters
 the tree's last visible row, ↓ from its last row returns to the first
 option, ←/→ fold or walk the hierarchy, space folds a group in the tree,
 and enter in the tree returns to the choices without answering. Folding
-is frontend-local. Absent display stays absent; `null`, an unknown kind,
-an unknown field, an empty forest, or a malformed node is malformed and
-rejects the card (fail closed) rather than silently dropping the block.
-A select card's answer shape is identical with or without a display.
+is frontend-local; all groups start expanded unless named in the
+optional `collapsed` group-id list (`{ kind: "tree", roots, collapsed? }`),
+which the producer sets for auto-allowed-only branches. Absent display
+stays absent; `null`, an unknown kind, an unknown field, an empty forest,
+a malformed node, or a collapsed id that names a leaf/unknown node is
+malformed and rejects the card (fail closed) rather than silently
+dropping the block. A select card's answer shape is identical with or
+without a display.
 
 Tree selection uses **ranges**: a leaf id selects that leaf; a group id
 selects every descendant leaf, never an independently selectable group

@@ -14,11 +14,11 @@ use tabit_engine::agent::ModelHandle;
 use tabit_engine::test_utils::{MockCompletionModel, MockStreamEvent};
 use tabit_engine::tool::interaction::{InteractionOutcome, UserInteraction};
 use tabit_engine::tool::services::{
-    HostServices as _, ModelPromptRequest, ModificationDecision, WritePolicy, WritePolicyCheck,
-    WritePolicyResolver,
+    ChangeSetDecision, ChangeSetEntry, HostServices as _, ModelPromptRequest, ModificationDecision,
+    WritePolicy, WritePolicyCheck, WritePolicyResolver,
 };
 use tabit_protocol::ModelSelection;
-use tabit_protocol::templates::TreeSelectCard;
+use tabit_protocol::templates::{DisplayBlock, SelectOneCard, TreeSelectCard};
 
 use crate::services::ExtensionServices;
 use crate::session::ModelFactory;
@@ -523,4 +523,272 @@ async fn modification_authorization_without_a_resolver_allows_an_empty_batch() {
         .await
         .expect("an empty batch needs no write policy");
     assert!(decisions.is_empty());
+}
+
+fn change(path: &str, detail: &str) -> ChangeSetEntry {
+    ChangeSetEntry {
+        path: path.to_string(),
+        detail: detail.to_string(),
+    }
+}
+
+struct DismissedInteraction;
+
+impl UserInteraction for DismissedInteraction {
+    fn request(
+        &self,
+        _ui_type: &str,
+        _payload: serde_json::Value,
+    ) -> futures::future::BoxFuture<'static, InteractionOutcome> {
+        Box::pin(async { InteractionOutcome::Dismissed })
+    }
+}
+
+#[tokio::test]
+async fn change_set_authorization_applies_static_allows_without_prompting() {
+    let cwd = test_cwd();
+    let write_policy = Arc::new(StaticWritePolicy::default());
+    let interaction = Arc::new(ScriptedInteraction {
+        answer: serde_json::json!({"selected": ["Deny"]}),
+        seen: std::sync::Mutex::new(None),
+    });
+    let services = ExtensionServices::new(
+        factory(),
+        config(),
+        ModelSelection::new("mock", "m"),
+        Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        Some(write_policy.clone()),
+        cwd.clone(),
+    )
+    .with_interaction(Some(interaction.clone()));
+
+    let decision = services
+        .authorize_change_set(
+            "python",
+            "2 writes".to_string(),
+            vec![
+                change("dir/allow.txt", "write"),
+                change("other/allow.txt", "write"),
+            ],
+        )
+        .await
+        .expect("all-allowed change set authorizes");
+    assert_eq!(decision, ChangeSetDecision::Apply { note: None });
+    assert!(
+        interaction.seen.lock().expect("lock").is_none(),
+        "no card is shown when nothing requires approval"
+    );
+    assert_eq!(
+        tabit_log::lock::lock(&write_policy.paths).as_slice(),
+        &[cwd.join("dir/allow.txt"), cwd.join("other/allow.txt")]
+    );
+}
+
+#[tokio::test]
+async fn change_set_authorization_denies_everything_on_a_static_deny() {
+    let interaction = Arc::new(ScriptedInteraction {
+        answer: serde_json::json!({"selected": ["Apply"]}),
+        seen: std::sync::Mutex::new(None),
+    });
+    let services = ExtensionServices::new(
+        factory(),
+        config(),
+        ModelSelection::new("mock", "m"),
+        Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        Some(Arc::new(StaticWritePolicy::default())),
+        test_cwd(),
+    )
+    .with_interaction(Some(interaction.clone()));
+
+    let decision = services
+        .authorize_change_set(
+            "python",
+            "2 changes".to_string(),
+            vec![change("allow.txt", "write"), change("deny.txt", "delete")],
+        )
+        .await
+        .expect("a static deny is a decision, not a service error");
+    assert_eq!(
+        decision,
+        ChangeSetDecision::Deny {
+            reason: "protected by policy".to_string(),
+            note: None,
+        }
+    );
+    assert!(
+        interaction.seen.lock().expect("lock").is_none(),
+        "a statically denied change set never prompts"
+    );
+}
+
+#[tokio::test]
+async fn change_set_authorization_shows_one_select_card_with_the_display_tree() {
+    let interaction = Arc::new(ScriptedInteraction {
+        answer: serde_json::json!({"selected": ["Apply"], "text": "looks scoped"}),
+        seen: std::sync::Mutex::new(None),
+    });
+    let services = ExtensionServices::new(
+        factory(),
+        config(),
+        ModelSelection::new("mock", "m"),
+        Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        Some(Arc::new(StaticWritePolicy::default())),
+        test_cwd(),
+    )
+    .with_interaction(Some(interaction.clone()));
+
+    let decision = services
+        .authorize_change_set(
+            "python",
+            "2 writes, 1 delete".to_string(),
+            vec![
+                change("docs/allow.txt", "write"),
+                change("src/allow.txt", "write"),
+                change("src/ask.txt", "write"),
+                change("tests/ask-without-reason.txt", "delete"),
+            ],
+        )
+        .await
+        .expect("the card resolves the change set");
+    assert_eq!(
+        decision,
+        ChangeSetDecision::Apply {
+            note: Some("looks scoped".to_string()),
+        }
+    );
+
+    let (ui_type, payload) = interaction
+        .seen
+        .lock()
+        .expect("interaction lock")
+        .clone()
+        .expect("one approval card");
+    assert_eq!(ui_type, "native:select_one");
+    let card: SelectOneCard = serde_json::from_value(payload).expect("select card");
+    assert_eq!(card.title, "Apply python changes?");
+    assert_eq!(card.body, "2 writes, 1 delete");
+    assert_eq!(
+        card.options
+            .iter()
+            .map(|o| o.label.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Apply", "Deny"]
+    );
+    assert!(card.free_text);
+    let display = card.display.expect("display block");
+    display.validate().expect("valid display tree");
+    let DisplayBlock::Tree { roots, collapsed } = display;
+    // Auto-allowed-only groups are initially collapsed; groups with asks are not.
+    assert_eq!(collapsed, vec!["docs/".to_string()]);
+    let text = serde_json::to_string(&roots).expect("serialize");
+    assert!(text.contains("write · auto-allowed"), "{text}");
+    assert!(text.contains("src/") && text.contains("tests/"), "{text}");
+    // The static allow path is evaluated too (order preserved).
+    assert!(text.contains("\"label\":\"ask.txt\""));
+    assert!(text.contains("\"label\":\"ask-without-reason.txt\""));
+}
+
+#[tokio::test]
+async fn change_set_authorization_denials_fail_closed() {
+    let make = |interaction: Option<Arc<dyn UserInteraction>>| {
+        ExtensionServices::new(
+            factory(),
+            config(),
+            ModelSelection::new("mock", "m"),
+            Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+            Some(Arc::new(StaticWritePolicy::default())),
+            test_cwd(),
+        )
+        .with_interaction(interaction)
+    };
+    // No interaction capability at all.
+    let decision = make(None)
+        .authorize_change_set(
+            "python",
+            "1 write".to_string(),
+            vec![change("ask.txt", "write")],
+        )
+        .await
+        .expect("no UI is a deny, not a service error");
+    assert_eq!(
+        decision,
+        ChangeSetDecision::Deny {
+            reason: "modification approval requires an interactive frontend".to_string(),
+            note: None,
+        }
+    );
+
+    // Dismissed card.
+    let decision = make(Some(Arc::new(DismissedInteraction)))
+        .authorize_change_set(
+            "python",
+            "1 write".to_string(),
+            vec![change("ask.txt", "write")],
+        )
+        .await
+        .expect("a dismissal is a deny");
+    assert_eq!(
+        decision,
+        ChangeSetDecision::Deny {
+            reason: "modification approval was dismissed".to_string(),
+            note: None,
+        }
+    );
+
+    // User selects Deny with a note.
+    let decision = make(Some(Arc::new(ScriptedInteraction {
+        answer: serde_json::json!({"selected": ["Deny"], "text": "too broad"}),
+        seen: std::sync::Mutex::new(None),
+    })))
+    .authorize_change_set(
+        "python",
+        "1 write".to_string(),
+        vec![change("ask.txt", "write")],
+    )
+    .await
+    .expect("a user denial is a decision");
+    assert_eq!(
+        decision,
+        ChangeSetDecision::Deny {
+            reason: "changes were not approved".to_string(),
+            note: Some("too broad".to_string()),
+        }
+    );
+
+    // Malformed answer (wrong shape) denies rather than applying.
+    let decision = make(Some(Arc::new(ScriptedInteraction {
+        answer: serde_json::json!({"selected": "Apply"}),
+        seen: std::sync::Mutex::new(None),
+    })))
+    .authorize_change_set(
+        "python",
+        "1 write".to_string(),
+        vec![change("ask.txt", "write")],
+    )
+    .await
+    .expect("a malformed answer denies");
+    assert_eq!(
+        decision,
+        ChangeSetDecision::Deny {
+            reason: "malformed approval answer".to_string(),
+            note: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn change_set_authorization_needs_no_resolver_when_empty() {
+    let services = ExtensionServices::new(
+        factory(),
+        config(),
+        ModelSelection::new("mock", "m"),
+        Arc::new(std::sync::Mutex::new(UsageLedger::new())),
+        None,
+        test_cwd(),
+    );
+    let decision = services
+        .authorize_change_set("python", "no changes".to_string(), Vec::new())
+        .await
+        .expect("an empty set needs no policy");
+    assert_eq!(decision, ChangeSetDecision::Apply { note: None });
 }

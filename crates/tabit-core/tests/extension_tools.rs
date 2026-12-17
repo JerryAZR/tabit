@@ -1582,3 +1582,218 @@ fn the_shared_grammar_crosses_the_json_edge_end_to_end() {
         },
     );
 }
+
+/// The core `python` tool end to end: the sibling `m-python` worker, the real
+/// write policy, the new select-one approval card carrying the read-only
+/// display tree, then real host application of the authorized change set.
+#[test]
+fn core_python_tool_authorizes_and_applies_its_change_set_all_or_none() {
+    let stage = stage("python-tool-apply", &[]);
+    let code = concat!(
+        "from pathlib import Path\n",
+        "Path('allowed.txt').write_text('allowed')\n",
+        "Path('docs/guide.md').write_text('guide')\n",
+        "Path('.git/config').write_text('config')\n",
+        "Path('.git/HEAD').write_text('head')\n",
+        "print('PYTHON' + '-E2E')"
+    );
+    scripted_turns(
+        &stage,
+        &[
+            (
+                "python-tool-e2e".to_string(),
+                sse_tool_call(
+                    "call-python",
+                    "python",
+                    &json!({"mode": "code", "payload": code}).to_string(),
+                ),
+            ),
+            ("PYTHON-E2E".to_string(), sse_text("python done")),
+        ],
+    );
+    let mut backend = spawn_backend(&stage, &[]);
+    let session = handshake_bare(&mut backend);
+    backend.send(&to_wire_line(&SessionCommand::Message {
+        session: session.clone(),
+        text: "python-tool-e2e".to_string(),
+        origin: MessageOrigin::Human,
+    }));
+    let mut saw_result = false;
+    loop {
+        match backend.next_frame() {
+            ServerFrame::Event(frame) => match frame.event {
+                SessionEvent::InteractionRequest {
+                    id,
+                    ui_type,
+                    payload,
+                    ..
+                } => {
+                    assert_eq!(ui_type, "native:select_one");
+                    let card: tabit_protocol::templates::SelectOneCard =
+                        serde_json::from_value(payload).expect("select-one approval card");
+                    assert_eq!(card.title, "Apply python changes?");
+                    assert_eq!(
+                        card.options
+                            .iter()
+                            .map(|o| o.label.as_str())
+                            .collect::<Vec<_>>(),
+                        vec!["Apply", "Deny"]
+                    );
+                    assert!(card.free_text, "a denial note is invited");
+                    let display = card.display.expect("the change tree display");
+                    display.validate().expect("valid display tree");
+                    let tabit_protocol::templates::DisplayBlock::Tree { roots, collapsed } =
+                        display;
+                    let text = serde_json::to_string(&roots).expect("serialize roots");
+                    assert!(text.contains("allowed.txt"), "{text}");
+                    assert!(text.contains("guide.md"), "{text}");
+                    assert!(text.contains("config") && text.contains("HEAD"), "{text}");
+                    assert!(
+                        text.contains("write · auto-allowed"),
+                        "auto-allowed leaves are labelled: {text}"
+                    );
+                    assert_eq!(
+                        collapsed,
+                        vec!["docs/".to_string()],
+                        "the auto-allowed-only group starts collapsed"
+                    );
+                    backend.send(&to_wire_line(&SessionCommand::InteractionResponse {
+                        session: Some(session.clone()),
+                        id,
+                        payload: json!({"selected": ["Apply"], "text": "ok to apply"}),
+                    }));
+                }
+                SessionEvent::ToolResult {
+                    name,
+                    content,
+                    status,
+                    ..
+                } => {
+                    assert_eq!(name, "python");
+                    assert!(
+                        matches!(status, tabit_protocol::ToolResultStatus::Success),
+                        "approved run succeeds: {content}"
+                    );
+                    assert!(content.contains("PYTHON-E2E"), "{content}");
+                    assert!(
+                        content.contains("Applied 6 changes."),
+                        "4 files plus the 2 new directories: {content}"
+                    );
+                    saw_result = true;
+                }
+                SessionEvent::RunFinished { .. } => {
+                    assert!(saw_result);
+                    assert_eq!(
+                        std::fs::read_to_string(stage.work.join("allowed.txt")).unwrap(),
+                        "allowed"
+                    );
+                    assert_eq!(
+                        std::fs::read_to_string(stage.work.join("docs/guide.md")).unwrap(),
+                        "guide"
+                    );
+                    assert_eq!(
+                        std::fs::read_to_string(stage.work.join(".git/config")).unwrap(),
+                        "config"
+                    );
+                    assert_eq!(
+                        std::fs::read_to_string(stage.work.join(".git/HEAD")).unwrap(),
+                        "head"
+                    );
+                    return;
+                }
+                SessionEvent::RunFailed { message, .. } => panic!("the run failed: {message}"),
+                _ => {}
+            },
+            ServerFrame::Control(other) => panic!("unexpected control frame: {other:?}"),
+        }
+    }
+}
+
+/// Denying the all-or-none card applies nothing (and the note reaches the
+/// model as the tool's failure text).
+#[test]
+fn core_python_tool_denial_leaves_the_workspace_untouched() {
+    let stage = stage("python-tool-deny", &[]);
+    let code = concat!(
+        "from pathlib import Path\n",
+        "Path('allowed.txt').write_text('allowed')\n",
+        "Path('.git/config').write_text('config')\n",
+        "print('PYTHON' + '-DENY')"
+    );
+    scripted_turns(
+        &stage,
+        &[
+            (
+                "python-tool-deny-e2e".to_string(),
+                sse_tool_call(
+                    "call-python",
+                    "python",
+                    &json!({"mode": "code", "payload": code}).to_string(),
+                ),
+            ),
+            ("PYTHON-DENY".to_string(), sse_text("denied done")),
+        ],
+    );
+    let mut backend = spawn_backend(&stage, &[]);
+    let session = handshake_bare(&mut backend);
+    backend.send(&to_wire_line(&SessionCommand::Message {
+        session: session.clone(),
+        text: "python-tool-deny-e2e".to_string(),
+        origin: MessageOrigin::Human,
+    }));
+    let mut saw_result = false;
+    loop {
+        match backend.next_frame() {
+            ServerFrame::Event(frame) => match frame.event {
+                SessionEvent::InteractionRequest {
+                    id,
+                    ui_type,
+                    payload,
+                    ..
+                } => {
+                    assert_eq!(ui_type, "native:select_one");
+                    let card: tabit_protocol::templates::SelectOneCard =
+                        serde_json::from_value(payload).expect("select-one approval card");
+                    card.display
+                        .as_ref()
+                        .expect("the change tree display")
+                        .validate()
+                        .expect("valid display tree");
+                    backend.send(&to_wire_line(&SessionCommand::InteractionResponse {
+                        session: Some(session.clone()),
+                        id,
+                        payload: json!({"selected": ["Deny"], "text": "not now"}),
+                    }));
+                }
+                SessionEvent::ToolResult {
+                    name,
+                    content,
+                    status,
+                    ..
+                } => {
+                    assert_eq!(name, "python");
+                    assert!(
+                        matches!(status, tabit_protocol::ToolResultStatus::Failed { .. }),
+                        "a denied change set fails the call: {content}"
+                    );
+                    assert!(content.contains("PYTHON-DENY"), "{content}");
+                    assert!(
+                        content.contains("changes were not applied: changes were not approved"),
+                        "{content}"
+                    );
+                    assert!(content.contains("User note: not now"), "{content}");
+                    saw_result = true;
+                }
+                SessionEvent::RunFinished { .. } => {
+                    assert!(saw_result);
+                    assert!(!stage.work.join("allowed.txt").exists());
+                    assert!(!stage.work.join(".git/config").exists());
+                    return;
+                }
+                SessionEvent::RunFailed { message, .. } => panic!("the run failed: {message}"),
+                _ => {}
+            },
+            ServerFrame::Control(other) => panic!("unexpected control frame: {other:?}"),
+        }
+    }
+}

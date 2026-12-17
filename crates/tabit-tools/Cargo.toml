@@ -26,6 +26,7 @@ process-wrap = { version = "10", default-features = false, features = ["std", "c
 tabit-providers = { path = "../tabit-providers", version = "0.3.2", default-features = false }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+tabit-python-plan = { path = "../tabit-python-plan", version = "0.3.2" }
 similar = "2"
 tempfile = "3"
 tokio = { workspace = true, features = ["sync"] }

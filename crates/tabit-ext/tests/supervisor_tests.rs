@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use tabit_engine::tool::services::{
-    HostServices, ModelPromptOk, ModelPromptRequest, ModificationDecision, ServiceUsage,
+    ChangeSetDecision, ChangeSetEntry, HostServices, ModelPromptOk, ModelPromptRequest,
+    ModificationDecision, ServiceUsage,
 };
 use tabit_ext::supervisor::{self, BOOT_TIMEOUT, ExtensionEvent, Status};
 
@@ -425,6 +426,15 @@ impl HostServices for FakeServices {
                 .push((caller, paths));
             answer.unwrap_or_else(|| Err("no scripted authorization".to_string()))
         })
+    }
+
+    fn authorize_change_set(
+        &self,
+        _caller: &str,
+        _summary: String,
+        _entries: Vec<ChangeSetEntry>,
+    ) -> BoxFuture<'static, Result<ChangeSetDecision, String>> {
+        Box::pin(async { Err("no scripted change-set authorization".to_string()) })
     }
 }
 

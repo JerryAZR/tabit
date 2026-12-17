@@ -10,7 +10,7 @@
 
 use std::{fs, path::Path};
 
-use m_python::{Action, Kind, Namespace, Plan, StagedWorkspace, execute};
+use m_python::{Action, Kind, Namespace, Plan, StagedWorkspace, build_plan, execute};
 
 struct Fixture {
     work: tempfile::TempDir,
@@ -38,7 +38,7 @@ impl Fixture {
         let mut staged =
             StagedWorkspace::new(self.work.path().to_path_buf(), self.state.path()).unwrap();
         let execution = execute(code.to_string(), &ns, &mut staged);
-        let plan = Plan::build(
+        let plan = build_plan(
             staged.workdir(),
             staged.upper_root(),
             staged.whiteouts_root(),

@@ -2219,6 +2219,7 @@ dependencies = [
  "monty-types",
  "serde",
  "serde_json",
+ "tabit-python-plan",
  "tempfile",
  "thiserror",
  "walkdir",
@@ -4584,6 +4585,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tabit-python-plan"
+version = "0.3.2"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tabit-rig"
 version = "0.3.2"
 dependencies = [
@@ -4654,6 +4663,7 @@ dependencies = [
  "tabit-derive",
  "tabit-engine",
  "tabit-providers",
+ "tabit-python-plan",
  "tempfile",
  "tokio",
  "tokio-util",

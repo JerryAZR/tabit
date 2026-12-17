@@ -126,6 +126,134 @@ impl BuilderNode {
     }
 }
 
+/// Insert one filesystem location into the path-tree forest: rooted paths
+/// share the `/` root, Windows drives and relative paths root at their first
+/// segment (the existing path-projection semantics). The leaf carries its id,
+/// the final segment as label, and the caller's detail.
+fn insert_path(roots: &mut Vec<BuilderNode>, path: &str, id: String, detail: String) {
+    let normalized = path.replace('\\', "/");
+    let rooted = normalized.starts_with('/');
+    let mut parts: Vec<&str> = normalized
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        parts.push(normalized.as_str());
+    }
+    let Some(last) = parts.last().copied() else {
+        return;
+    };
+    let label = last.to_string();
+    let insert_parts = if rooted {
+        let mut rooted_parts = vec!["/"];
+        rooted_parts.extend(parts.iter().copied());
+        rooted_parts
+    } else {
+        parts.clone()
+    };
+    let Some(first) = insert_parts.first().copied() else {
+        return;
+    };
+    // A relative single-segment path is a workspace-root file, not a
+    // directory containing itself: it sits directly in the forest.
+    if !rooted && parts.len() == 1 {
+        roots.push(BuilderNode::Leaf { id, label, detail });
+        return;
+    }
+    let root_id = if rooted {
+        "/".to_string()
+    } else {
+        format!("{first}/")
+    };
+    let position = roots
+        .iter()
+        .position(|root: &BuilderNode| root.id() == root_id);
+    let root_index = match position {
+        Some(index) => index,
+        None => {
+            roots.push(BuilderNode::Group {
+                id: root_id.clone(),
+                label: root_id,
+                children: Vec::new(),
+            });
+            roots.len() - 1
+        }
+    };
+    if let Some(root) = roots.get_mut(root_index) {
+        root.insert(insert_parts.get(1..).unwrap_or_default(), id, label, detail);
+    }
+}
+
+/// Collapse single-child directory chains, then assign group ids.
+fn compact_and_number(roots: &mut [BuilderNode]) {
+    let mut next_group = 0;
+    for root in roots.iter_mut() {
+        root.compact();
+    }
+    for root in roots.iter_mut() {
+        root.number_groups(&mut next_group);
+    }
+}
+
+/// Build the read-only display tree for an all-or-none change set. Each entry
+/// is `(path, detail, auto_allowed)`. Auto-allowed leaves are labelled and any
+/// group whose whole subtree is auto-allowed is returned as initially
+/// collapsed, so the approval card foregrounds what still needs a decision.
+pub(crate) fn change_set_display(
+    entries: &[(String, String, bool)],
+) -> (Vec<TreeNode>, Vec<String>) {
+    let mut roots = Vec::new();
+    let mut auto_allowed = std::collections::HashSet::new();
+    for (index, (path, detail, is_allowed)) in entries.iter().enumerate() {
+        let id = format!("c{index}");
+        if *is_allowed {
+            auto_allowed.insert(id.clone());
+            insert_path(&mut roots, path, id, format!("{detail} · auto-allowed"));
+        } else {
+            insert_path(&mut roots, path, id, detail.clone());
+        }
+    }
+    compact_and_number(&mut roots);
+    let nodes: Vec<TreeNode> = roots.into_iter().map(BuilderNode::into_node).collect();
+    let mut collapsed = Vec::new();
+    for root in &nodes {
+        collect_top_collapsed(root, &auto_allowed, &mut collapsed);
+    }
+    (nodes, collapsed)
+}
+
+fn subtree_all_auto_allowed(
+    node: &TreeNode,
+    auto_allowed: &std::collections::HashSet<String>,
+) -> bool {
+    match node {
+        TreeNode::Leaf { id, .. } => auto_allowed.contains(id),
+        TreeNode::Group { children, .. } => children
+            .iter()
+            .all(|child| subtree_all_auto_allowed(child, auto_allowed)),
+    }
+}
+
+fn collect_top_collapsed(
+    node: &TreeNode,
+    auto_allowed: &std::collections::HashSet<String>,
+    collapsed: &mut Vec<String>,
+) {
+    let TreeNode::Group { id, children, .. } = node else {
+        return;
+    };
+    if children
+        .iter()
+        .all(|child| subtree_all_auto_allowed(child, auto_allowed))
+    {
+        collapsed.push(id.clone());
+        return;
+    }
+    for child in children {
+        collect_top_collapsed(child, auto_allowed, collapsed);
+    }
+}
+
 /// Build the approval card for only the ask subset. All ask paths start
 /// selected through the top-level range ids; static allow/deny counts are
 /// informational and never become selectable entries.
@@ -137,64 +265,9 @@ pub(crate) fn approval_card(
 ) -> TreeSelectCard {
     let mut roots = Vec::new();
     for (index, path) in ask_paths {
-        let normalized = path.replace('\\', "/");
-        let rooted = normalized.starts_with('/');
-        let mut parts: Vec<&str> = normalized
-            .split('/')
-            .filter(|part| !part.is_empty())
-            .collect();
-        if parts.is_empty() {
-            parts.push(normalized.as_str());
-        }
-        let Some(last) = parts.last().copied() else {
-            continue;
-        };
-        let label = last.to_string();
-        let insert_parts = if rooted {
-            let mut rooted_parts = vec!["/"];
-            rooted_parts.extend(parts.iter().copied());
-            rooted_parts
-        } else {
-            parts.clone()
-        };
-        let Some(first) = insert_parts.first().copied() else {
-            continue;
-        };
-        let root_id = if rooted {
-            "/".to_string()
-        } else {
-            format!("{first}/")
-        };
-        let position = roots
-            .iter()
-            .position(|root: &BuilderNode| root.id() == root_id);
-        let root_index = match position {
-            Some(index) => index,
-            None => {
-                roots.push(BuilderNode::Group {
-                    id: root_id.clone(),
-                    label: root_id,
-                    children: Vec::new(),
-                });
-                roots.len() - 1
-            }
-        };
-        if let Some(root) = roots.get_mut(root_index) {
-            root.insert(
-                insert_parts.get(1..).unwrap_or_default(),
-                leaf_id(*index),
-                label,
-                path.clone(),
-            );
-        }
+        insert_path(&mut roots, path, leaf_id(*index), path.clone());
     }
-    let mut next_group = 0;
-    for root in &mut roots {
-        root.compact();
-    }
-    for root in &mut roots {
-        root.number_groups(&mut next_group);
-    }
+    compact_and_number(&mut roots);
     let selected = roots.iter().map(|root| root.id().to_string()).collect();
     TreeSelectCard {
         title: "Approve modifications".to_string(),

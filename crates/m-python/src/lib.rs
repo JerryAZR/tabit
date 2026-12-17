@@ -37,6 +37,7 @@ pub mod runtime;
 pub mod staged;
 
 pub use namespace::Namespace;
-pub use plan::{Action, Change, Kind, Plan};
-pub use runtime::{EXECUTION_MEMORY_BYTES, Execution, execute};
+pub use plan::build_plan;
+pub use runtime::{EXECUTION_MEMORY_BYTES, Execution, execute, execute_named};
 pub use staged::StagedWorkspace;
+pub use tabit_python_plan::{Action, Change, Kind, PLAN_VERSION, Plan};

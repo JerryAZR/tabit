@@ -69,6 +69,7 @@ use tabit_providers::tool::{ToolExecutionError, ToolOutput};
 
 mod diff;
 mod file_io;
+mod python;
 mod shell;
 mod truncate;
 
@@ -748,6 +749,77 @@ pub fn shell_tool() -> DynamicTool {
 /// cancellation token), combined output, cap. A truncated success is
 /// multi-part: the visible report text plus the structured details (the
 /// spill path and the counts) for `tool_result.details`.
+/// Spawn a program under the tree-kill discipline and wait for it under both
+/// deadlines (the command timeout and the run's cancellation token). stdout
+/// and stderr are piped and drained on dedicated threads; stdin is null.
+/// `noun` names the process in the interruption/timeout messages.
+fn run_process(
+    program: impl AsRef<std::ffi::OsStr>,
+    args: &[std::ffi::OsString],
+    cwd: Option<std::path::PathBuf>,
+    timeout: Duration,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+    noun: &str,
+) -> Result<CapturedOutput, ToolExecutionError> {
+    // A pre-cancelled token refuses before spawning: "it never ran" is
+    // structural, not a race against a fast process.
+    if cancel.is_some_and(|token| token.is_cancelled()) {
+        return Err(ToolExecutionError::other(format!(
+            "{noun} was interrupted before starting — it did not run"
+        )));
+    }
+    let program_display = program.as_ref().to_string_lossy().into_owned();
+    let mut wrapped = process_wrap::std::CommandWrap::with_new(program.as_ref(), |cmd| {
+        cmd.args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .stdin(std::process::Stdio::null());
+        // A session-scoped run works from the session's directory; absent
+        // the capability the child inherits the process cwd.
+        if let Some(cwd) = cwd {
+            cmd.current_dir(cwd);
+        }
+    });
+    // Tree kill: the process group dies with its leader on Unix; the job
+    // object takes the whole tree down on Windows. The drop guard below is
+    // the drop-without-cancel backstop.
+    #[cfg(unix)]
+    wrapped.wrap(process_wrap::std::ProcessGroup::leader());
+    // CREATE_NO_WINDOW, layered before JobObject: the wrapper sets its own
+    // creation flags and clobbers the command's, so the shim is the one way
+    // the flag survives.
+    #[cfg(windows)]
+    wrapped.wrap(process_wrap::std::CreationFlags(
+        windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(0x0800_0000),
+    ));
+    #[cfg(windows)]
+    wrapped.wrap(process_wrap::std::JobObject);
+    let mut child = wrapped
+        .spawn()
+        .map_err(|e| ToolExecutionError::other(format!("cannot start `{program_display}`: {e}")))?;
+    // Both pipes up front: a full undrained pipe would block the child
+    // while the other stream is still being read.
+    let stdout_pipe = child
+        .stdout()
+        .take()
+        .ok_or_else(|| ToolExecutionError::other("stdout pipe missing after spawn"))?;
+    let stderr_pipe = child
+        .stderr()
+        .take()
+        .ok_or_else(|| ToolExecutionError::other("stderr pipe missing after spawn"))?;
+    let stdout_reader = spawn_reader(Some(stdout_pipe));
+    let stderr_reader = spawn_reader(Some(stderr_pipe));
+    run_with_deadlines(
+        child,
+        timeout,
+        cancel,
+        &program_display,
+        stdout_reader,
+        stderr_reader,
+        noun,
+    )
+}
+
 async fn run_shell(
     interpreter: &shell::Interpreter,
     context: &mut ToolContext,
@@ -759,91 +831,60 @@ async fn run_shell(
             .unwrap_or(DEFAULT_TIMEOUT_SECS)
             .min(MAX_TIMEOUT_SECS),
     );
-    // A pre-cancelled token refuses before spawning: "the command never
-    // ran" is structural, not a race against a fast command.
-    if context
-        .get::<tokio_util::sync::CancellationToken>()
-        .is_some_and(|token| token.is_cancelled())
-    {
-        return Err(ToolExecutionError::other(
-            "command was interrupted before starting — it did not run".to_string(),
-        ));
-    }
-    let mut wrapped = process_wrap::std::CommandWrap::with_new(&interpreter.argv0, |cmd| {
-        cmd.args(interpreter.args)
-            .arg(&command)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .stdin(std::process::Stdio::null());
-        // A session-scoped run works from the session's directory (the
-        // subagent ruling); absent the capability the child inherits
-        // the process cwd — today's semantics.
-        if let Some(cwd) = session_cwd(context) {
-            cmd.current_dir(cwd);
-        }
-    });
-    // Tree kill: the process group dies with its leader on Unix; the job
-    // object takes the whole tree down on Windows. The drop guard below is
-    // the drop-without-cancel backstop (the tokio-only KillOnDrop shim is
-    // not available in the std flavor).
-    #[cfg(unix)]
-    wrapped.wrap(process_wrap::std::ProcessGroup::leader());
-    // CREATE_NO_WINDOW, layered before JobObject: the wrapper sets its
-    // own creation flags (CREATE_SUSPENDED) and clobbers the command's,
-    // so the shim is the one way the flag survives (same layering as
-    // tabit-ext's wrap_command). Without it every tool call flashes a
-    // console window — the backend runs console-less (the GUI spawns it
-    // with CREATE_NO_WINDOW), so Windows allocates a fresh console for
-    // each console-subsystem child (bash.exe, powershell.exe).
-    #[cfg(windows)]
-    wrapped.wrap(process_wrap::std::CreationFlags(
-        windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(0x0800_0000),
-    ));
-    #[cfg(windows)]
-    wrapped.wrap(process_wrap::std::JobObject);
-    let mut child = wrapped.spawn().map_err(|e| {
-        ToolExecutionError::other(format!("cannot start `{}`: {e}", interpreter.argv0))
-    })?;
-
-    // Both pipes up front: a full undrained pipe would block the child
-    // while the other stream is still being read.
-    // The pipes were configured on the command; a missing one means the
-    // wrapper dropped them — surface it as an external error, not a panic.
-    let stdout_pipe = child
-        .stdout()
-        .take()
-        .ok_or_else(|| ToolExecutionError::other("stdout pipe missing after spawn"))?;
-    let stderr_pipe = child
-        .stderr()
-        .take()
-        .ok_or_else(|| ToolExecutionError::other("stderr pipe missing after spawn"))?;
-    let stdout_reader = spawn_reader(Some(stdout_pipe));
-    let stderr_reader = spawn_reader(Some(stderr_pipe));
-    let output = run_with_deadlines(
-        child,
+    let mut args: Vec<std::ffi::OsString> = interpreter
+        .args
+        .iter()
+        .map(std::ffi::OsString::from)
+        .collect();
+    args.push(command.into());
+    let output = run_process(
+        &interpreter.argv0,
+        &args,
+        session_cwd(context),
         timeout,
         context.get::<tokio_util::sync::CancellationToken>(),
-        &interpreter.argv0,
-        stdout_reader,
-        stderr_reader,
+        "command",
     )?;
     let mut combined = String::from_utf8_lossy(&output.stdout).to_string();
     if !output.stderr.is_empty() {
         combined.push_str("\n--- stderr ---\n");
         combined.push_str(&String::from_utf8_lossy(&output.stderr));
     }
-    // Keep both ends (context starts at the top, results end at the
-    // bottom — the first/last-lines mechanism, owner ruling); the
-    // middle is dropped, so spill the full output to a temp file —
-    // the dropped bytes are unrecoverable without re-running the
-    // command, which may be slow or side-effecting. Spill files are
-    // never deleted by us: the path was promised to the model; OS
-    // temp hygiene owns it.
-    let trunc = truncate::truncate_head_tail(&combined);
+    let (visible, details) = cap_output(&combined, "bash")?;
+    if output.status.success() {
+        tabit_providers::tool::content_parts(visible, details)
+    } else {
+        // The exit status rides structure too (the protocol's
+        // `failed { exit_code }`): numeric codes pass through as
+        // numbers-in-text, so the frontend colors the row without
+        // parsing the prose. Signal kills have no code — the prose
+        // already says "abnormal termination".
+        let mut error = ToolExecutionError::other(format!(
+            "command exited with {}:\n{visible}",
+            exit_description(&output.status)
+        ));
+        if let Some(code) = output.status.code() {
+            error = error.with_code(code.to_string());
+        }
+        Err(error)
+    }
+}
+
+/// Cap long tool output to both ends (context starts at the top, results
+/// end at the bottom) and spill the full text to a temp file: the dropped
+/// bytes are unrecoverable without re-running the work. Spill files are never
+/// deleted by us: the path was promised to the model; OS temp hygiene owns it.
+/// Returns the visible text (with the spill notice) and structured details
+/// (None unless truncated).
+pub(crate) fn cap_output(
+    full: &str,
+    kind: &str,
+) -> Result<(String, Option<serde_json::Value>), ToolExecutionError> {
+    let trunc = truncate::truncate_head_tail(full);
     let mut visible = trunc.content;
     let mut details = None;
     if trunc.truncated {
-        let spill = spill_full_output(&combined)?;
+        let spill = spill_full_output(full, kind)?;
         let detail = if trunc.single_line_split {
             // One line over the whole budget (minified output): say
             // that, not "1 of 1 lines".
@@ -867,32 +908,19 @@ async fn run_shell(
             "spill_path": spill.display().to_string(),
         }));
     }
-    if output.status.success() {
-        tabit_providers::tool::content_parts(visible, details)
-    } else {
-        // The exit status rides structure too (the protocol's
-        // `failed { exit_code }`): numeric codes pass through as
-        // numbers-in-text, so the frontend colors the row without
-        // parsing the prose. Signal kills have no code — the prose
-        // already says "abnormal termination".
-        let mut error = ToolExecutionError::other(format!(
-            "command exited with {}:\n{visible}",
-            exit_description(&output.status)
-        ));
-        if let Some(code) = output.status.code() {
-            error = error.with_code(code.to_string());
-        }
-        Err(error)
-    }
+    Ok((visible, details))
 }
 
 /// Write oversized command output to a temp file. Ids are pid + a
 /// monotonic counter — unique per process, no randomness dependency.
-fn spill_full_output(full: &str) -> Result<std::path::PathBuf, ToolExecutionError> {
+pub(crate) fn spill_full_output(
+    full: &str,
+    kind: &str,
+) -> Result<std::path::PathBuf, ToolExecutionError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SPILL_COUNT: AtomicU64 = AtomicU64::new(0);
     let n = SPILL_COUNT.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("tabit-bash-{}-{n}.log", std::process::id()));
+    let path = std::env::temp_dir().join(format!("tabit-{kind}-{}-{n}.log", std::process::id()));
     std::fs::write(&path, full).map_err(|e| {
         ToolExecutionError::other(format!(
             "cannot save full output to {}: {e}",
@@ -955,6 +983,7 @@ impl Drop for TreeKillGuard {
 /// sync, `tokio::process` would drag a runtime into a std-only tool crate,
 /// and the poll loop below is the entire algorithm. The kill itself is
 /// `process-wrap`'s (`killpg` on Unix, job-object termination on Windows).
+#[allow(clippy::too_many_arguments)]
 fn run_with_deadlines(
     child: Box<dyn process_wrap::std::ChildWrapper + Send + Sync>,
     timeout: Duration,
@@ -962,6 +991,7 @@ fn run_with_deadlines(
     argv0: &str,
     stdout_reader: ReaderJoin,
     stderr_reader: ReaderJoin,
+    noun: &str,
 ) -> Result<CapturedOutput, ToolExecutionError> {
     let mut guard = TreeKillGuard { child, armed: true };
     let deadline = Instant::now() + timeout;
@@ -972,11 +1002,10 @@ fn run_with_deadlines(
             // verbatim (tabit-session, summary_result's aborted arm)
             // modulo the noun — keep the twins in step when either
             // wording changes.
-            return Err(ToolExecutionError::other(
-                "command was interrupted before completing — its effects may be \
+            return Err(ToolExecutionError::other(format!(
+                "{noun} was interrupted before completing — its effects may be \
                  partial; check before relying on anything it wrote"
-                    .to_string(),
-            ));
+            )));
         }
         match guard.try_wait() {
             Ok(Some(status)) => break status,
@@ -984,7 +1013,7 @@ fn run_with_deadlines(
                 if Instant::now() >= deadline {
                     guard.kill_tree();
                     return Err(ToolExecutionError::other(format!(
-                        "command exceeded its {}s timeout and was killed \
+                        "{noun} exceeded its {}s timeout and was killed \
                          (raise timeout_secs if it legitimately needs longer)",
                         timeout.as_secs()
                     )));
@@ -1027,6 +1056,7 @@ fn join_reader(handle: ReaderJoin) -> Vec<u8> {
     handle.and_then(|h| h.join().ok()).unwrap_or_default()
 }
 
+pub use python::python_tool;
 /// The contextual-tool erasure (every tabit tool is contextual — they
 /// read the session cwd and the run token from the per-run
 /// [`ToolContext`]). The implementation lives with its types in

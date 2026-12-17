@@ -884,8 +884,10 @@ order.
   is one cursor — ↑ from the first option enters the tree's last visible
   row, ↓ from its last row returns to the first option, ←/→ fold or walk
   the hierarchy, space folds a group, and enter in the tree returns to
-  the choices. Folding is frontend-local, and a malformed block rejects
-  the card rather than being silently dropped. **Their request/answer payload schemas and
+  the choices. Folding is frontend-local (all groups start expanded
+  unless the block's optional `collapsed` group-id list names them), and
+  a malformed block — including a collapsed id that is not a group —
+  rejects the card rather than being silently dropped. **Their request/answer payload schemas and
   the built-in askers that use them are TOOLS.md's** (the
   interaction-shapes half of the doc split — this section keeps the
   mechanics). Print mode renders trees in line-oriented form and accepts
