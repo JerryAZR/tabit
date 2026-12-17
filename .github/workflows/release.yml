@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # One core per matrix entry, handed to the publish job as artifacts.
+  # One core + m-python worker per matrix entry, handed to the publish job as artifacts.
   core:
     name: core ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
@@ -25,17 +25,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, platform: linux-x64, exe: tabit-core }
-          - { os: windows-latest, platform: win32-x64, exe: tabit-core.exe }
+          - { os: ubuntu-latest, platform: linux-x64, exe: tabit-core, worker_exe: m-python }
+          - { os: windows-latest, platform: win32-x64, exe: tabit-core.exe, worker_exe: m-python.exe }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p tabit-core
+      - run: cargo build --release -p tabit-core -p m-python
       - uses: actions/upload-artifact@v4
         with:
           name: core-${{ matrix.platform }}
-          path: target/release/${{ matrix.exe }}
+          path: |
+            target/release/${{ matrix.exe }}
+            target/release/${{ matrix.worker_exe }}
           if-no-files-found: error
 
   publish:
@@ -60,11 +62,11 @@ jobs:
           pattern: core-*
           path: cores
       # Artifacts lose the exec bit; the tarball must carry an executable core.
-      - run: chmod +x cores/core-linux-x64/tabit-core cores/core-win32-x64/tabit-core.exe
+      - run: chmod +x cores/core-linux-x64/tabit-core cores/core-linux-x64/m-python cores/core-win32-x64/tabit-core.exe cores/core-win32-x64/m-python.exe
       - name: Tag matches the version line
         run: test "${{ github.ref_name }}" = "v$(node -p "require('./tui/package.json').version")"
       - run: npm ci
         working-directory: tui
       - name: Pack + publish
         working-directory: tui
-        run: node scripts/pack.ts --core linux-x64=../cores/core-linux-x64/tabit-core --core win32-x64=../cores/core-win32-x64/tabit-core.exe --publish --provenance
+        run: node scripts/pack.ts --core linux-x64=../cores/core-linux-x64/tabit-core --worker linux-x64=../cores/core-linux-x64/m-python --core win32-x64=../cores/core-win32-x64/tabit-core.exe --worker win32-x64=../cores/core-win32-x64/m-python.exe --publish --provenance

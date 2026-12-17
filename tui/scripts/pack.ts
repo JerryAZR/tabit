@@ -12,7 +12,7 @@
  *                             own package). optionalDependencies pin
  *                             every platform package at the same
  *                             version (the lockstep ruling made atomic)
- *   tabit-agent-<platform>    one cargo release core each, os/cpu-gated
+ *   tabit-agent-<platform>    one cargo release core + m-python worker each, os/cpu-gated
  *                             (the name derives via platformPackageName —
  *                             win32 spells out to windows, npm blocked
  *                             `tabit-agent-win32-x64` as spam 2026-10)
@@ -54,7 +54,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -92,18 +93,21 @@ function run(cmd: string[], opts: { cwd?: string } = {}): void {
 const argv = process.argv.slice(2);
 /** platform token → core binary path (CI's artifact handoff). */
 const cores = new Map<string, string>();
+/** platform token → m-python worker binary path (CI's artifact handoff). */
+const workers = new Map<string, string>();
 let matrix = MATRIX;
 let publish = false;
 let provenance = false;
 for (let i = 0; i < argv.length; i++) {
-	if (argv[i] === "--core") {
+	if (argv[i] === "--core" || argv[i] === "--worker") {
+		const kind = argv[i] === "--core" ? "--core" : "--worker";
 		const spec = argv[++i] ?? "";
 		const eq = spec.indexOf("=");
 		if (eq === -1) {
-			console.error(`pack: --core wants <platform>=<path>, got "${spec}"`);
+			console.error(`pack: ${kind} wants <platform>=<path>, got "${spec}"`);
 			process.exit(1);
 		}
-		cores.set(spec.slice(0, eq), spec.slice(eq + 1));
+		(kind === "--core" ? cores : workers).set(spec.slice(0, eq), spec.slice(eq + 1));
 	} else if (argv[i] === "--matrix") {
 		matrix = (argv[++i] ?? "").split(",").filter(s => s !== "");
 	} else if (argv[i] === "--publish") {
@@ -111,7 +115,7 @@ for (let i = 0; i < argv.length; i++) {
 	} else if (argv[i] === "--provenance") {
 		provenance = true;
 	} else {
-		console.error(`pack: unknown argument ${argv[i]} (usage: [--core <platform>=<path>]... [--matrix a,b] [--publish] [--provenance])`);
+		console.error(`pack: unknown argument ${argv[i]} (usage: [--core <platform>=<path>]... [--worker <platform>=<path>]... [--matrix a,b] [--publish] [--provenance])`);
 		process.exit(1);
 	}
 }
@@ -139,10 +143,11 @@ if (!cores.has(host)) toPack.add(host);
 
 // --- build / collect cores ---------------------------------------------------
 
+const hostSuffix = process.platform === "win32" ? ".exe" : "";
 if (!cores.has(host)) {
-	run(["cargo", "build", "--release", "-p", "tabit-core"], { cwd: repoRoot });
-	const exe = process.platform === "win32" ? "tabit-core.exe" : "tabit-core";
-	cores.set(host, join(repoRoot, "target", "release", exe));
+	run(["cargo", "build", "--release", "-p", "tabit-core", "-p", "m-python"], { cwd: repoRoot });
+	cores.set(host, join(repoRoot, "target", "release", `tabit-core${hostSuffix}`));
+	workers.set(host, join(repoRoot, "target", "release", `m-python${hostSuffix}`));
 }
 
 // --- stage + pack --------------------------------------------------------------
@@ -172,6 +177,7 @@ await build({
 // The package page's face and the license: both ride every tarball.
 cpSync(join(pkgRoot, "README.md"), join(metaDir, "README.md"));
 cpSync(join(repoRoot, "LICENSE"), join(metaDir, "LICENSE"));
+cpSync(join(repoRoot, "THIRD-PARTY-NOTICES.txt"), join(metaDir, "THIRD-PARTY-NOTICES.txt"));
 writeFileSync(
 	join(metaDir, "package.json"),
 	`${JSON.stringify(
@@ -179,7 +185,7 @@ writeFileSync(
 			...meta,
 			main: "./bin/tabit.js",
 			bin: { tabit: "./bin/tabit.js" },
-			files: ["bin"],
+			files: ["bin", "THIRD-PARTY-NOTICES.txt"],
 			scripts: undefined,
 			devDependencies: undefined,
 			dependencies: {
@@ -198,20 +204,28 @@ for (const platform of toPack) {
 		console.error(`pack: no core for ${platform} (pass --core ${platform}=<path>)`);
 		process.exit(1);
 	}
+	const worker = workers.get(platform);
+	if (worker === undefined) {
+		console.error(`pack: no m-python worker for ${platform} (pass --worker ${platform}=<path>)`);
+		process.exit(1);
+	}
 	const dash = platform.indexOf("-");
 	const [os, arch] = [platform.slice(0, dash), platform.slice(dash + 1)];
 	const exe = os === "win32" ? "tabit-core.exe" : "tabit-core";
+	const workerExe = os === "win32" ? "m-python.exe" : "m-python";
 	const dir = join(staging, platformPackageName(platform));
 	mkdirSync(dir, { recursive: true });
 	cpSync(core, join(dir, exe));
+	cpSync(worker, join(dir, workerExe));
 	cpSync(join(repoRoot, "LICENSE"), join(dir, "LICENSE"));
+	cpSync(join(repoRoot, "THIRD-PARTY-NOTICES.txt"), join(dir, "THIRD-PARTY-NOTICES.txt"));
 	writeFileSync(
 		join(dir, "package.json"),
 		`${JSON.stringify(
 			{
 				name: platformPackageName(platform),
 				version,
-				description: `the tabit-core backend binary (${platform}) for tabit-agent`,
+				description: `the tabit-core backend and m-python worker binaries (${platform}) for tabit-agent`,
 				license: "MIT",
 				os: [os],
 				cpu: [arch],
@@ -231,6 +245,74 @@ for (const platform of toPack) {
 for (const dir of [metaDir, ...[...toPack].map(p => join(staging, platformPackageName(p)))]) {
 	run(["npm", "pack", "--pack-destination", dist], { cwd: dir });
 }
+
+// A packed-artifact smoke test: unpack every platform tarball and check its
+// layout, then run the HOST platform's extracted binaries (the release
+// publish job runs on Linux, so the Linux executables' bits and runtime are
+// exercised there; a local Windows run covers Windows). The worker smoke
+// stages a write and asserts plan.json + that the host workdir stays clean.
+function smokePackedPackages(): void {
+	const tmp = mkdtempSync(join(tmpdir(), "tabit-pack-smoke-"));
+	try {
+		for (const platform of toPack) {
+			const name = platformPackageName(platform);
+			const tgz = join(dist, `${name}-${version}.tgz`);
+			const dir = join(tmp, platform);
+			mkdirSync(dir, { recursive: true });
+			// Windows' Git-provided GNU tar treats `D:\` as a remote host; the
+			// System32 bsdtar (or a relative archive path on Unix) is portable.
+			const tar = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+			const extracted = spawnSync(tar, ["-xzf", tgz, "-C", dir], { encoding: "utf8" });
+			if (extracted.error !== undefined || extracted.status !== 0) {
+				console.error(`pack: smoke failed — cannot extract ${name} tarball: ${extracted.error ?? extracted.stderr}`);
+				process.exit(1);
+			}
+			const pkg = join(dir, "package");
+			const suffix = platform.startsWith("win32") ? ".exe" : "";
+			for (const file of [`tabit-core${suffix}`, `m-python${suffix}`, "package.json", "LICENSE", "THIRD-PARTY-NOTICES.txt"]) {
+				if (!existsSync(join(pkg, file))) {
+					console.error(`pack: smoke failed — ${name} tarball is missing ${file}`);
+					process.exit(1);
+				}
+			}
+			if (platform !== host) continue;
+			const work = join(tmp, "work");
+			const state = join(tmp, "state");
+			mkdirSync(work, { recursive: true });
+			mkdirSync(state, { recursive: true });
+			const script = "from pathlib import Path\nPath('smoke.txt').write_text('smoke')\nprint('SMOKE-OK')\n";
+			const workerRun = spawnSync(join(pkg, `m-python${suffix}`), ["--state", state, "-c", script], {
+				cwd: work,
+				encoding: "utf8",
+			});
+			if (workerRun.error !== undefined || workerRun.status !== 0 || !(workerRun.stdout ?? "").includes("SMOKE-OK")) {
+				console.error(`pack: smoke failed — extracted m-python did not run: ${workerRun.error ?? workerRun.stderr}`);
+				process.exit(1);
+			}
+			const plan = JSON.parse(readFileSync(join(state, "plan.json"), "utf8")) as {
+				version?: number;
+				changes?: Array<{ path?: string; action?: string }>;
+			};
+			if (plan.version !== 1 || !plan.changes?.some(change => change.path === "smoke.txt" && change.action === "write")) {
+				console.error("pack: smoke failed — worker plan did not contain the staged write");
+				process.exit(1);
+			}
+			if (existsSync(join(work, "smoke.txt"))) {
+				console.error("pack: smoke failed — worker wrote the host workdir");
+				process.exit(1);
+			}
+			const coreRun = spawnSync(join(pkg, `tabit-core${suffix}`), ["--help"], { cwd: work, encoding: "utf8" });
+			if (coreRun.error !== undefined || coreRun.status !== 0) {
+				console.error(`pack: smoke failed — extracted tabit-core did not run: ${coreRun.error ?? coreRun.stderr}`);
+				process.exit(1);
+			}
+		}
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+}
+smokePackedPackages();
+console.log("pack: packed-artifact smoke ok");
 
 console.log(`\npacked tabit-agent@${version} + [${[...toPack].join(", ")}] into ${dist}`);
 
