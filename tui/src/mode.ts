@@ -59,8 +59,9 @@ export type TreeNode =
 	| { kind: "group"; id: string; label: string; detail?: string; children: TreeNode[] };
 
 /** A read-only presentation block attached to a select card. Its data never
- *  enters the answer; folding and navigation are frontend-local. */
-export type DisplayBlock = { kind: "tree"; roots: TreeNode[] };
+ *  enters the answer; folding and navigation are frontend-local. `collapsed`
+ *  names group ids that start folded. */
+export type DisplayBlock = { kind: "tree"; roots: TreeNode[]; collapsed?: string[] };
 
 interface InteractionCardBase {
 	id: string;
@@ -1580,13 +1581,29 @@ function parseDisplayBlock(value: unknown): DisplayBlock | undefined {
 	if (typeof value !== "object" || value === null) return undefined;
 	const block = value as Record<string, unknown>;
 	if (block.kind !== "tree") return undefined;
-	if (Object.keys(block).some(key => !["kind", "roots"].includes(key))) return undefined;
+	if (Object.keys(block).some(key => !["kind", "roots", "collapsed"].includes(key))) return undefined;
 	if (!Array.isArray(block.roots) || block.roots.length === 0) return undefined;
 	const ids = new Set<string>();
 	for (const node of block.roots) {
 		if (!parseTreeNode(node, ids)) return undefined;
 	}
-	return { kind: "tree", roots: block.roots as TreeNode[] };
+	let collapsed: string[] | undefined;
+	if (block.collapsed !== undefined) {
+		if (!Array.isArray(block.collapsed) || !block.collapsed.every(id => typeof id === "string")) return undefined;
+		const groups = new Set<string>();
+		const collect = (nodes: TreeNode[]): void => {
+			for (const node of nodes) {
+				if (node.kind === "group") {
+					groups.add(node.id);
+					collect(node.children);
+				}
+			}
+		};
+		collect(block.roots as TreeNode[]);
+		if (!block.collapsed.every(id => groups.has(id))) return undefined;
+		collapsed = block.collapsed as string[];
+	}
+	return { kind: "tree", roots: block.roots as TreeNode[], ...(collapsed !== undefined ? { collapsed } : {}) };
 }
 
 function parseTreeSelectCard(id: string, payload: unknown): InteractionCard | undefined {

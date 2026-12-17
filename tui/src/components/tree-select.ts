@@ -52,12 +52,13 @@ export class FoldableTree {
 	#cursor = 0;
 	#viewportStart = 0;
 
-	constructor(roots: TreeNode[]) {
+	constructor(roots: TreeNode[], collapsed: readonly string[] = []) {
 		this.#roots = roots;
+		const folded = new Set(collapsed);
 		const expand = (nodes: TreeNode[]): void => {
 			for (const node of nodes) {
 				if (node.kind === "group") {
-					this.#expanded.add(node.id);
+					if (!folded.has(node.id)) this.#expanded.add(node.id);
 					expand(node.children);
 				}
 			}

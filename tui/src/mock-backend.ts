@@ -513,7 +513,7 @@ const TREE_DISPLAY_ROOTS: MockTreeNode[] = [
 		kind: "group",
 		id: "docs",
 		label: "docs/",
-		children: [{ kind: "leaf", id: "docs/python.md", label: "python.md", detail: "write" }],
+		children: [{ kind: "leaf", id: "docs/python.md", label: "python.md", detail: "write · auto-allowed" }],
 	},
 	{ kind: "leaf", id: "build", label: "build/", detail: "mkdir" },
 ];
@@ -535,7 +535,7 @@ async function treeDisplayRun(session: string): Promise<void> {
 			body: "The script staged 13 changes in the workspace: 10 writes, 2 deletes, 1 new directory.",
 			options: [{ label: "Apply" }, { label: "Deny" }],
 			free_text: true,
-			display: { kind: "tree", roots: TREE_DISPLAY_ROOTS },
+			display: { kind: "tree", roots: TREE_DISPLAY_ROOTS, collapsed: ["docs"] },
 		},
 	});
 	const answer = (await waitForResponse(session, request)) as { selected?: string[]; text?: string } | undefined;

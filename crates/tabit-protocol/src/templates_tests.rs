@@ -387,6 +387,7 @@ fn select_cards_carry_an_optional_tree_display() {
     let roots = tree_card().roots;
     let display = DisplayBlock::Tree {
         roots: roots.clone(),
+        collapsed: Vec::new(),
     };
     display.validate().expect("the reference forest is valid");
 
@@ -479,5 +480,42 @@ fn display_block_rejects_unknown_shapes_and_invalid_trees() {
             serde_json::from_value(serde_json::json!({"kind": "tree", "roots": roots}))
                 .expect("node shapes parse");
         assert!(block.validate().is_err(), "invalid tree must fail validate");
+    }
+}
+
+#[test]
+fn display_tree_carries_initially_collapsed_group_ids() {
+    let display = DisplayBlock::Tree {
+        roots: tree_card().roots,
+        collapsed: vec!["src".to_string()],
+    };
+    display
+        .validate()
+        .expect("a group id is a valid collapsed id");
+    let json = serde_json::to_value(&display).expect("serialize");
+    assert_eq!(json["collapsed"], serde_json::json!(["src"]));
+    assert_eq!(
+        serde_json::from_value::<DisplayBlock>(json).expect("parse"),
+        display
+    );
+
+    // Empty collapsed stays absent on the wire.
+    let empty = DisplayBlock::Tree {
+        roots: tree_card().roots,
+        collapsed: Vec::new(),
+    };
+    let json = serde_json::to_value(&empty).expect("serialize");
+    assert!(json.get("collapsed").is_none());
+
+    // A leaf id or an unknown id cannot be initially collapsed.
+    for bad in ["readme", "missing"] {
+        let invalid = DisplayBlock::Tree {
+            roots: tree_card().roots,
+            collapsed: vec![bad.to_string()],
+        };
+        assert!(
+            invalid.validate().is_err(),
+            "`{bad}` is not a group and must be rejected"
+        );
     }
 }

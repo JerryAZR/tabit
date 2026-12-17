@@ -519,7 +519,7 @@ describe("InteractiveMode", () => {
 	test("select cards parse and retain an optional read-only tree display", () => {
 		const { backend, view, mode, feed, control } = harness();
 		boot(control, feed);
-		const display = { kind: "tree", roots: [{ kind: "group", id: "g", label: "G", children: [{ kind: "leaf", id: "a", label: "A", detail: "write" }] }] };
+		const display = { kind: "tree", roots: [{ kind: "group", id: "g", label: "G", children: [{ kind: "leaf", id: "a", label: "A", detail: "write" }] }], collapsed: ["g"] };
 		feed({ type: "interaction_request", id: "disp1", ui_type: "native:select_one", payload: { title: "Apply?", body: "1 file", options: [{ label: "Apply" }, { label: "Deny" }], free_text: true, display } });
 		feed({ type: "interaction_request", id: "disp2", ui_type: "native:select_any", payload: { title: "Pick", body: "b", options: [{ label: "X" }], free_text: false, display } });
 		feed({ type: "interaction_request", id: "disp3", ui_type: "native:select_any", payload: { title: "Tell me", body: "b", options: [], free_text: true, display } });
@@ -545,6 +545,9 @@ describe("InteractiveMode", () => {
 			{ kind: "tree", roots: [leaf], extra: 1 },
 			{ kind: "tree", roots: [leaf, { ...leaf }] },
 			{ kind: "tree", roots: [{ kind: "group", id: "g", label: "G", children: [] }] },
+			{ kind: "tree", roots: [leaf], collapsed: "g" },
+			{ kind: "tree", roots: [leaf], collapsed: ["missing"] },
+			{ kind: "tree", roots: [leaf], collapsed: ["a"] },
 		];
 		for (const [index, display] of malformed.entries()) {
 			feed({ type: "interaction_request", id: `bad-display-${index}`, ui_type: "native:select_one", payload: { ...base, display } });

@@ -217,17 +217,23 @@ impl TreeNode {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DisplayBlock {
     /// An ordered read-only forest, reusing the [`TreeNode`] shape. Node ids
-    /// are structural identifiers here, never selection ranges.
-    Tree { roots: Vec<TreeNode> },
+    /// are structural identifiers here, never selection ranges. `collapsed`
+    /// names group ids that start folded (a producer can hide auto-allowed
+    /// branches); all other groups start expanded.
+    Tree {
+        roots: Vec<TreeNode>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        collapsed: Vec<String>,
+    },
 }
 
 impl DisplayBlock {
     /// Validate the block's structure: nonempty roots, nonempty unique node
-    /// ids, and nonempty groups. Malformed blocks are rejected rather than
-    /// rendered empty.
+    /// ids, nonempty groups, and every collapsed id naming a group. Malformed
+    /// blocks are rejected rather than rendered empty.
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Self::Tree { roots } => {
+            Self::Tree { roots, collapsed } => {
                 if roots.is_empty() {
                     return Err("a display tree must have at least one root".to_string());
                 }
@@ -235,8 +241,26 @@ impl DisplayBlock {
                 for root in roots {
                     root.validate(&mut ids)?;
                 }
+                let mut groups = std::collections::HashSet::new();
+                for root in roots {
+                    collect_group_ids(root, &mut groups);
+                }
+                for id in collapsed {
+                    if !groups.contains(id) {
+                        return Err(format!("collapsed id `{id}` does not name a tree group"));
+                    }
+                }
                 Ok(())
             }
+        }
+    }
+}
+
+fn collect_group_ids(node: &TreeNode, groups: &mut std::collections::HashSet<String>) {
+    if let TreeNode::Group { id, children, .. } = node {
+        groups.insert(id.clone());
+        for child in children {
+            collect_group_ids(child, groups);
         }
     }
 }

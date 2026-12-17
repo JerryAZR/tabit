@@ -76,7 +76,10 @@ class ChoiceCardView implements Component {
 		this.#card = card;
 		this.#onAnswer = onAnswer;
 		this.#streamLabel = streamLabel;
-		this.#tree = card.display?.kind === "tree" ? new FoldableTree(card.display.roots) : undefined;
+		this.#tree =
+			card.display?.kind === "tree"
+				? new FoldableTree(card.display.roots, card.display.collapsed ?? [])
+				: undefined;
 	}
 
 	handleInput(data: string): void {
@@ -272,7 +275,10 @@ class NoteCardView implements Component {
 		this.#card = card;
 		this.#onAnswer = onAnswer;
 		this.#streamLabel = streamLabel;
-		this.#tree = card.display?.kind === "tree" ? new FoldableTree(card.display.roots) : undefined;
+		this.#tree =
+			card.display?.kind === "tree"
+				? new FoldableTree(card.display.roots, card.display.collapsed ?? [])
+				: undefined;
 	}
 
 	handleInput(data: string): void {

@@ -333,7 +333,7 @@ pub(crate) fn print_mode(
                                 );
                                 if let Some(display) = &display {
                                     match display {
-                                        templates::DisplayBlock::Tree { roots } => {
+                                        templates::DisplayBlock::Tree { roots, .. } => {
                                             print_tree_nodes(roots, 0)
                                         }
                                     }

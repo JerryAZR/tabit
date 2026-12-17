@@ -268,4 +268,19 @@ describe("display block (foldable tree in the card)", () => {
 		assert.ok(noteMode[hintIndex]!.includes("ctrl+u"), "the hint row stays at the same index");
 		assert.ok(noteMode[hintIndex + 1]!.includes("note:"));
 	});
+
+	test("initially collapsed group ids render folded and expand on right", () => {
+		const card: InteractionCard = { ...treeDisplay, id: "collapsed", display: { ...displayBlock, collapsed: ["src"] } };
+		const view = cardViewFor(card, () => {});
+		let text = rendered(view);
+		assert.ok(text.includes("▸ src"));
+		assert.ok(!text.includes("a.txt") && !text.includes("b.txt"));
+		// Enter the tree from the options and walk to the collapsed group.
+		view.handleInput(UP); // README
+		view.handleInput(UP); // src (collapsed)
+		view.handleInput(RIGHT);
+		text = rendered(view);
+		assert.ok(text.includes("▾ src"));
+		assert.ok(text.includes("a.txt") && text.includes("b.txt"));
+	});
 });
