@@ -16,17 +16,17 @@ doctest = true
 
 [dependencies]
 base64 = { workspace = true }
-tabit-engine = { path = "../tabit-engine", version = "0.3.2", default-features = false, features = ["derive"] }
-tabit-derive = { path = "../tabit-derive", version = "0.3.2" }
+tabit-engine = { path = "../tabit-engine", version = "0.4.0", default-features = false, features = ["derive"] }
+tabit-derive = { path = "../tabit-derive", version = "0.4.0" }
 # The std flavor (this crate owns no runtime — tool bodies poll on
 # the engine's sidecar). Version-aligned with tabit-ext's tokio
 # flavor (one major in the tree; the std/tokio split is the crate's
 # own feature choice, not a version fork).
 process-wrap = { version = "10", default-features = false, features = ["std", "creation-flags", "job-object", "process-group"] }
-tabit-providers = { path = "../tabit-providers", version = "0.3.2", default-features = false }
+tabit-providers = { path = "../tabit-providers", version = "0.4.0", default-features = false }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-tabit-python-plan = { path = "../tabit-python-plan", version = "0.3.2" }
+tabit-python-plan = { path = "../tabit-python-plan", version = "0.4.0" }
 similar = "2"
 tempfile = "3"
 tokio = { workspace = true, features = ["sync"] }

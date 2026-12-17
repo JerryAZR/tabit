@@ -14,7 +14,7 @@ name = "lmstudio-ext"
 path = "src/main.rs"
 
 [dependencies]
-tabit-ext-sdk = { path = "../tabit-ext-sdk", version = "0.3.2" }
+tabit-ext-sdk = { path = "../tabit-ext-sdk", version = "0.4.0" }
 # tiny_http serves the local openai-completions wire (the small,
 # battle-tested, sync server) and reqwest's blocking client speaks LM
 # Studio's native REST API upstream.
